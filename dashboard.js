@@ -5,7 +5,8 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 */
 const $=s=>document.querySelector(s), el=(tag,cls,txt)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(txt!=null)n.textContent=txt;return n;};
 const send=async m=>{const r=await browser.runtime.sendMessage(m);if(r?.error)throw Error(r.error);return r;};
-const date=t=>t?new Date(t).toLocaleString('en-IE',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}):'Never';
+const shortTime=new Intl.DateTimeFormat('en-IE',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
+const date=t=>t?shortTime.format(new Date(t)):'Never';
 const tell=s=>$('#message').textContent=s;
 let state,manageId,settingsDirty=false,urlSelectionManual=false,editingStockSchedule=false;
 async function startCheck(options={}){
@@ -17,7 +18,24 @@ async function startCheck(options={}){
   return send({type:'check',...options});
 }
 function link(url,label,cls){const a=el('a',cls,label);a.href=url;a.target='_blank';a.rel='noopener noreferrer';return a;}
+function showFulfillment(parent,l){
+  const methods=Shelf.validFulfillment(l.fulfillment);
+  if(!methods)return;
+  const group=el('div','fulfillment');
+  const lastKnown=(['blocked','error','pending'].includes(l.status)&&!(l.stockCheck?.at>l.lastAttempt))||
+    (latestStockIssue(l)&&l.stockCheck.status!=='unknown');
+  if(lastKnown)group.append(el('span','caption','Last known availability'));
+  for(const [key,name] of [['delivery','Delivery'],['collection','Click & Collect']]){
+    const status=methods[key],row=el('div','fulfillmentRow');
+    row.dataset.stock=status;
+    row.append(el('span','method',name),el('strong','methodState',{in:'In stock',out:'Out of stock',unknown:'Unconfirmed'}[status]));
+    if(key==='collection'&&status==='in')row.title='Check availability at your chosen store on Smyths.';
+    group.append(row);
+  }
+  parent.append(group);
+}
 function stockNote(l){
+  if(l.fulfillment&&l.stockState==='in')return null;
   if(l.stockState==='in')return l.stockWatch?el('span','caption',latestStockIssue(l)?'Last known in stock':'In stock'):null;
   if(l.stockState!=='out'&&(l.status!=='unavailable'||l.unavailableReason==='no-featured-offer'))return null;
   const n=el('span','stockDuration');
@@ -34,28 +52,46 @@ function latestStockIssue(l){
 function updateStockNotes(){
   document.querySelectorAll('[data-stock-since]').forEach(n=>{n.textContent=n.dataset.stockPrefix+Shelf.stockDuration(Number(n.dataset.stockSince));});
 }
-setInterval(updateStockNotes,60000);
+setInterval(()=>{if(!document.hidden)updateStockNotes();},60000);
 const removedListingTokens=[];
 function renderListingUndo(){
   $('#listingUndo').hidden=!removedListingTokens.length;
   $('#listingUndoMessage').textContent=removedListingTokens.length+' listing'+(removedListingTokens.length===1?'':'s')+' removed · undo available in this browser session';
+}
+async function deleteListing(id){
+  try{
+    await send({type:'quickRemoveListing',id});
+    await refresh();
+    if(!state.games.some(g=>g.listings.some(l=>l.id===id))){
+      findListingSection(id)?.remove();
+    }
+  }catch(error){showActionError(error);}
+}
+function showActionError(error){
+  if($('#manageDialog').open)$('#manageMessage').textContent=error.message;
+  else tell(error.message);
 }
 function quickRemoveButton(l,gameName,storeName){
   const b=el('button','listingRemove','×');b.type='button';
   b.title='Remove this listing only: '+l.url;b.setAttribute('aria-label','Remove '+storeName+' listing for '+gameName);
   b.onclick=async e=>{
     e.preventDefault();e.stopPropagation();if(b.disabled)return;b.disabled=true;
-    try{const result=await send({type:'quickRemoveListing',id:l.id});
-      if(result.removed){removedListingTokens.push(result.token);if(removedListingTokens.length>100)removedListingTokens.shift();renderListingUndo();}
-      await refresh();
-    }catch(error){b.disabled=false;tell(error.message);}
+    await deleteListing(l.id);
+    b.disabled=false;
   };
   return b;
 }
 $('#undoListingRemoval').onclick=async e=>{
   const b=e.currentTarget;if(b.disabled||!removedListingTokens.length)return;b.disabled=true;
-  try{await send({type:'undoRemoveListing',token:removedListingTokens[removedListingTokens.length-1]});removedListingTokens.pop();renderListingUndo();await refresh();}
-  catch(error){tell(error.message);}finally{b.disabled=false;}
+  try{
+    await send({type:'undoRemoveListing',token:removedListingTokens.at(-1)});
+    await refresh();
+    if($('#manageDialog').open){
+      const game=state.games.find(g=>g.id===manageId);
+      if(game?.listings.some(l=>!findListingSection(l.id)))renderListingDetails(game,{preserveEdits:true});
+    }
+  }
+  catch(error){showActionError(error);}finally{b.disabled=false;}
 };
 $('#dismissListingUndo').onclick=async()=>{try{await send({type:'dismissListingUndo'});removedListingTokens.length=0;renderListingUndo();}catch(error){tell(error.message);}};
 function refreshListingButton(l,label='↻ Refresh listing',stockOnly=false){
@@ -63,53 +99,116 @@ function refreshListingButton(l,label='↻ Refresh listing',stockOnly=false){
   b.onclick=async()=>{b.disabled=true;try{if(stockOnly)await startCheck({listingId:l.id,stockOnly:true});else await startCheck({listingId:l.id});}catch(e){b.disabled=$('#check').disabled; b.dataset.paused=state.games.some(g=>g.paused&&g.listings.some(x=>x.id===l.id))?'true':'false';tell(e.message);$('#manageMessage').textContent=e.message;}};
   return b;
 }
+const watchlistMenu=el('div','watchlistMenu');
+watchlistMenu.setAttribute('popover','auto');
+watchlistMenu.setAttribute('role','group');
+function closeWatchlistMenu(){
+  if(watchlistMenu.matches(':popover-open'))watchlistMenu.hidePopover();
+}
+function showWatchlistMenu(event,game,listingLabel,listing){
+  event.preventDefault();
+  event.stopPropagation();
+  closeWatchlistMenu();
+  const parent=event.currentTarget.closest('dialog')||document.body;
+  parent.append(watchlistMenu);
+  watchlistMenu.setAttribute('aria-label',listingLabel||game.name);
+  watchlistMenu.replaceChildren(el('div','watchlistMenuTitle',listingLabel||game.name));
+  function addAction(label,action,kind=''){
+    const button=el('button',kind,label);
+    button.type='button';
+    button.onclick=()=>{closeWatchlistMenu();action();};
+    watchlistMenu.append(button);
+    return button;
+  }
+  const firstAction=listing
+    ?addAction('Edit listing',()=>editListing(game.id,listing.id))
+    :addAction('Edit product',()=>manage(game.id));
+  if(listing)addAction('Delete listing',()=>deleteListing(listing.id),'watchlistMenuDelete');
+  if(!listing&&typeof globalThis.openAdvancedProduct==='function')addAction('Product intelligence',()=>globalThis.openAdvancedProduct(game.id));
+  addAction('Delete whole product…',()=>deleteGame(game.id),'watchlistMenuDelete watchlistMenuProduct');
+  watchlistMenu.showPopover();
+  const anchor=event.target.getBoundingClientRect();
+  const keyboard=!event.clientX&&!event.clientY;
+  const x=keyboard?anchor.left:event.clientX;
+  const y=keyboard?anchor.bottom:event.clientY;
+  const {width,height}=watchlistMenu.getBoundingClientRect();
+  const {clientWidth,clientHeight}=document.documentElement;
+  watchlistMenu.style.left=Math.max(8,Math.min(x,clientWidth-width-8))+'px';
+  watchlistMenu.style.top=Math.max(8,Math.min(y,clientHeight-height-8))+'px';
+  firstAction.focus({preventScroll:true});
+}
+window.addEventListener('scroll',event=>{
+  if(event.target!==watchlistMenu)closeWatchlistMenu();
+},true);
+window.addEventListener('resize',closeWatchlistMenu);
+
+const coverNodes=new Map();
 function render(){
+  if(arguments[0]==='events'){if(state)renderChangeList();return;}
+  updates.consume();
+  if(watchlistMenu.parentElement===document.body)closeWatchlistMenu();
   Shelf.configureStores(state.customStores,state.storeOverrides);applyTheme(state.theme);$('#notifyIncreases').checked=state.notifyIncreases!==false;$('#notifyIncreases').disabled=!state.notifications;
   renderUpgradeSettings();
+  const columns = Shelf.visibleStores(state);
   const headers=$('#storeHeaders');headers.replaceChildren(el('th','','PRODUCT / VARIANT'));
-  for(const s of Shelf.visibleStores(state)){const h=el('th','',s.name);h.scope='col';h.style.boxShadow='inset 0 5px '+Shelf.storeColor(state,s.id);const dot=el('i','dot');dot.style.backgroundColor=Shelf.storeColor(state,s.id);h.prepend(dot);h.append(el('small','',[s.region,s.currency].filter(Boolean).join(' · ')));headers.append(h);}
+  for(const s of columns){const h=el('th','',s.name);h.scope='col';h.style.boxShadow='inset 0 5px '+Shelf.storeColor(state,s.id);const dot=el('i','dot');dot.style.backgroundColor=Shelf.storeColor(state,s.id);h.prepend(dot);h.append(el('small','',[s.region,s.currency].filter(Boolean).join(' · ')));headers.append(h);}
   headers.append(el('th','','Actions'));
-  const table=$('.tableWrap table');table.style.minWidth=(280+Shelf.visibleStores(state).length*150)+'px';
+  const table=$('.tableWrap table');const width=Number(document.querySelector('#columnWidth')?.value)||150;table.style.minWidth=(280+columns.length*width)+'px';table.style.setProperty('--store-width',width+'px');
   queueHeader();
-  const listings=state.games.flatMap(g=>g.listings);
+  const listings=state.games.flatMap(g=>g.listings);if(!state.showProductImages)coverNodes.clear();else{const ids=new Set(state.games.map(g=>g.id));for(const key of coverNodes.keys())if(!ids.has(key))coverNodes.delete(key);}
   $('#gameCount').replaceChildren(document.createTextNode(state.games.length+' '),el('small','','products'));
   $('#listingCount').replaceChildren(document.createTextNode(listings.length+' '),el('small','','tracked'));
   if(!settingsDirty){$('#scanTime').value=state.scanTime;$('#threshold').value=(state.notificationThreshold/100).toFixed(2);}
   $('#nextDue').textContent='Next: '+(state.nextDue?date(state.nextDue)+' · local time':'Manual checks only');
-  $('#scheduleSummary').textContent=Shelf.scheduleLabel(state.scanPlan);
+  $('#scheduleSummary').textContent=Shelf.scheduleLabel(state.scanPlan);const mode=document.querySelector('#scanModeSummary');if(mode)mode.textContent='Scan mode: '+({adaptive:'Balanced',conservative:'Gentle',performance:'Fast',legacy:'Custom'})[state.performance?.profile||'legacy']+(state.foregroundScans?' · foreground (sequential)':'');
   const watched=listings.filter(l=>l.stockWatch).length;
   $('#stockScheduleSummary').textContent=Shelf.scheduleLabel(state.stockPlan)+' · '+watched+' watched';
   $('#nextStockDue').textContent=state.nextStockDue?'Next stock check: '+date(state.nextStockDue)+' · local time':'';
   if($('#currencyDialog').open)showRateStatus();
   const lastCheck=Shelf.validLastCheck(state.lastCheck);$('#lastRunLength').textContent='Last run length: '+(lastCheck?Shelf.runLength(lastCheck.durationMs)+(lastCheck.partial?' · partial':''):'—');$('#lastRunLength').title=lastCheck?'Finished '+date(lastCheck.finishedAt):'The duration of your next finished check will appear here.';
   $('#lastRun').textContent='Last run: '+date(state.lastRun);$('#notifications').checked=state.notifications;
+  renderProducts(columns);
+  renderChangeList();
+}
+function renderProducts(columns=Shelf.visibleStores(state)) {
   const query=$('#search').value.toLowerCase(),filter=$('#filter').value;
-  const games=state.games.filter(g=>!$('#categoryFilter').value||(g.category||'Games')===$('#categoryFilter').value).filter(g=>`${g.name} ${g.platform}`.toLowerCase().includes(query)).filter(g=>filter==='all'||(filter==='paused'?g.paused:filter==='active'?!g.paused:filter==='drop'?g.listings.some(l=>l.previous!=null&&l.cents<l.previous):g.listings.some(l=>['error','blocked','unavailable'].includes(l.status)))).sort((a,b)=>a.name.localeCompare(b.name));
-  $('#grid').replaceChildren();$('#empty').hidden=state.games.length>0;
+  const games=state.games.filter(g=>!$('#categoryFilter').value||(g.category||'Games')===$('#categoryFilter').value).filter(g=>`${g.name} ${g.platform} ${g.collection?.tags||""} ${g.collection?.barcode||""}`.toLowerCase().includes(query)).filter(g=>filter==='all'||(filter==='paused'?g.paused:filter==='active'?!g.paused&&!g.collection?.owned&&!g.collection?.archived:filter==='owned'?g.collection?.owned:filter==='archived'?g.collection?.archived:filter==='priority'?g.collection?.priority===2:filter==='drop'?g.listings.some(l=>l.previous!=null&&l.cents<l.previous):g.listings.some(l=>['error','blocked','unavailable'].includes(l.status)))).sort((a,b)=>a.name.localeCompare(b.name));
+  const fragment=document.createDocumentFragment();$('#empty').hidden=state.games.length>0;
+  let lastCategory='';const group=!!document.querySelector('#groupCategories')?.checked;const folded=globalThis.foldedCategories||new Set();globalThis.foldedCategories=folded;
+  if(group)games.sort((a,b)=>(a.category||'Games').localeCompare(b.category||'Games')||a.name.localeCompare(b.name));
   for(const g of games){
-    const tr=el('tr'),td=el('td');td.append(el('span','gameTitle',g.name),el('span','platform',(g.category||'Games')+(g.platform?' · '+g.platform:'')));if(g.targetPrice)td.append(el('span','platform','Target: '+Shelf.money(g.targetPrice.cents,g.targetPrice.currency)+' or less'));tr.append(td);
-    if(g.paused)td.append(el('span','pausedBadge','Paused'));
-    const lowest=g.paused?[]:Shelf.lowest(g.listings,state);
-    for(const store of Shelf.visibleStores(state)){
-      const td=el('td'),storeListings=g.listings.filter(l=>l.store===store.id);
-      if(!storeListings.length){td.append(el('span','missing','— Not tracked'));tr.append(td);continue;}
+    const cat=g.category||'Games';if(group&&cat!==lastCategory){lastCategory=cat;const heading=el('tr','categoryRow'),cell=el('td'),toggle=el('button','textButton',(folded.has(cat)?'▸ ':'▾ ')+cat+' ('+games.filter(x=>(x.category||'Games')===cat).length+')');cell.colSpan=columns.length+2;toggle.setAttribute('aria-expanded',String(!folded.has(cat)));toggle.onclick=()=>{if(folded.has(cat))folded.delete(cat);else folded.add(cat);render();};cell.append(toggle);heading.append(cell);fragment.append(heading);}if(group&&folded.has(cat))continue;
+    const tr=el('tr'),td=el('td');if(state.showProductImages){const image=g.listings.map(l=>Shelf.safeImage(l.image)).find(Boolean);if(image){let item=coverNodes.get(g.id);if(!item||item.url!==image){const img=el('img','gameCover');img.alt='';img.loading='lazy';img.referrerPolicy='no-referrer';item={url:image,img,failed:false};img.addEventListener('error',()=>{item.failed=true;img.remove();},{once:true});img.src=image;coverNodes.set(g.id,item);}if(!item.failed)td.append(item.img);}}td.append(el('span','gameTitle',g.name),el('span','platform',(g.category||'Games')+(g.platform?' · '+g.platform:'')));if(g.targetPrice)td.append(el('span','platform','Target: '+Shelf.money(g.targetPrice.cents,g.targetPrice.currency)+(g.targetPrice.delivered?' delivered estimate':'')+' or less'));tr.append(td);
+    if(g.paused)td.append(el('span','pausedBadge','Paused'));if(g.collection?.owned||g.collection?.archived)td.append(el('span','pausedBadge',g.collection.owned?'Owned':'Archived'));if(g.collection?.priority)td.append(el('span','platform',g.collection.priority===2?'High priority':'Medium priority'));if(g.collection?.tags)td.append(el('span','platform',g.collection.tags));
+    const lowest=g.paused||g.collection?.owned||g.collection?.archived?[]:Shelf.lowest(g.listings,state);
+    const byStore = new Map();
+    for (const listing of g.listings) {
+      if (!byStore.has(listing.store)) byStore.set(listing.store, []);
+      byStore.get(listing.store).push(listing);
+    }
+    for(const store of columns){
+      const td=el('td'),storeListings=byStore.get(store.id)||[];
+      td.dataset.storeName=store.name;if(!storeListings.length){td.append(el('span','missing','— Not tracked'));tr.append(td);continue;}
       for(const [index,l] of storeListings.entries()){
       const best=lowest.includes(l.id);
       const unsuccessful=['error','blocked','unavailable'].includes(l.status);
       const out=l.stockState==='out'||(!l.stockState&&l.status==='unavailable'&&l.unavailableReason!=='no-featured-offer');
       const box=el('div','priceBox'+(out?' refreshFailed outOfStock':unsuccessful?' refreshFailed'+(l.status==='blocked'?' verificationNeeded':''):best?' cheapest':''));
       box.style.borderLeft='3px solid '+Shelf.storeColor(state,store.id);box.append(quickRemoveButton(l,g.name,store.name));
+      const label=store.name+' · '+Shelf.listingLabel(l,index);
+      box.addEventListener('contextmenu',e=>showWatchlistMenu(e,g,label,l));
       const listingLink=link(l.url,Shelf.listingLabel(l,index),'listingLabel');listingLink.title=l.url;box.append(listingLink);
       box.append(link(l.url,Shelf.money(l.cents,l.currency),'price'));
-      const delivered=Shelf.delivered(l);
-      box.append(el('span','caption',delivered==null?'Delivery cost unknown':'Delivery '+Shelf.money(l.shippingCents,l.currency)+' · Total '+Shelf.money(delivered,l.currency)));
+      showFulfillment(box,l);
+      const cost=Shelf.deliveryEstimate(l,state),delivered=cost?.total??null;
+      if(!Shelf.deliveryUnavailable(l))box.append(el('span','caption',delivered==null?'Delivery cost unknown':(cost.estimated?'Est. ':'')+'Delivery '+Shelf.money(cost.shipping,l.currency)+(cost.tax?' · Est. tax '+Shelf.money(cost.tax,l.currency):'')+' · Total '+Shelf.money(delivered,l.currency)));
       if(delivered!=null&&l.currency!==state.baseCurrency){const total=Shelf.convert(delivered,l.currency,state);if(total!=null)box.append(el('span','caption','≈ '+Shelf.money(total,state.baseCurrency)+' delivered'));}
       if(g.paused)box.append(el('span','pausedBadge','Tracking paused'));
       if(l.currency!==state.baseCurrency){const converted=Shelf.convert(l.cents,l.currency,state);box.append(el('span','caption',converted==null?'Conversion unavailable · update rates':'≈ '+Shelf.money(converted,state.baseCurrency)+(state.manualRates?.[l.currency]?' · custom rate':' · reference rate')));}
       if(l.previous!=null&&l.cents!==l.previous){box.append(el('span','change '+(l.cents<l.previous?'down':'up'),`${l.cents<l.previous?'↓':'↑'} ${Shelf.money(Math.abs(l.cents-l.previous),l.currency)} from ${Shelf.money(l.previous,l.currency)}`));}
       box.append(el('span','caption',best?(state.compareDelivered?'Lowest delivered ':'Lowest comparable ')+state.baseCurrency:store.id==='cex'?'Pre-owned · retail price':store.id==='amazonUK'?l.currency+' · as displayed':'Listed item price'));
       box.append(el('span','caption',(l.status==='ok'?'Checked ':'Last good ')+date(l.checkedAt)));
-      const stock=stockNote(l);if(stock)box.append(stock);
+      const stock=stockNote(l);if(stock)box.append(stock);if(['PreOrder','PreSale','BackOrder','LimitedAvailability','Discontinued','AvailableForOrder','OnlineOnly','InStoreOnly'].includes(l.availabilityDetail))box.append(el('span','caption','Availability: '+l.availabilityDetail.replace(/([a-z])([A-Z])/g,'$1 $2')));
       if(l.stockWatch){
         const watch=el('span','caption','Watching stock'+(l.stockCheck?' · '+date(l.stockCheck.at):''));
         box.append(watch);
@@ -121,9 +220,14 @@ function render(){
       }
       tr.append(td);
     }
-    const action=el('td'),b=el('button','quiet','•••');b.title='Manage '+g.name;b.setAttribute('aria-label','Manage '+g.name);b.onclick=()=>manage(g.id);const retry=el('button','gameRefresh','↻ Refresh');retry.title='Refresh all listings for '+g.name;retry.dataset.paused=String(!!g.paused);retry.disabled=$('#check').disabled||g.paused;retry.onclick=()=>startCheck({gameId:g.id}).catch(e=>tell(e.message));action.append(retry,b);tr.append(action);$('#grid').append(tr);
+    tr.addEventListener('contextmenu',e=>showWatchlistMenu(e,g));
+    const action=el('td'),b=el('button','quiet','•••');b.title='Manage '+g.name;b.setAttribute('aria-label','Manage '+g.name);b.onclick=()=>manage(g.id);const retry=el('button','gameRefresh','↻ Refresh');retry.title='Refresh all listings for '+g.name;retry.dataset.paused=String(!!g.paused);retry.disabled=$('#check').disabled||g.paused;retry.onclick=()=>startCheck({gameId:g.id}).catch(e=>tell(e.message));action.append(retry,b);tr.append(action);fragment.append(tr);
   }
-  if(state.games.length&&!games.length){const tr=el('tr'),td=el('td','muted','No products match your search or filter.');td.colSpan=Shelf.visibleStores(state).length+2;tr.append(td);$('#grid').append(tr);}
+  if(state.games.length&&!games.length){const tr=el('tr'),td=el('td','muted','No products match your search or filter.');td.colSpan=columns.length+2;tr.append(td);fragment.append(tr);}
+  $('#grid').replaceChildren(fragment);
+  queueHeader();
+}
+function renderChangeList(){
   $('#events').replaceChildren();
   const order=$('#eventSort').value,period=$('#eventPeriod').value,day=period==='today'?Shelf.localDay():period==='date'?$('#eventDate').value:'';
   const events=Shelf.sortedEvents(state.events,order,day);
@@ -148,25 +252,66 @@ function showProgress(p){
   document.querySelectorAll('.gameRefresh,.listingRefresh').forEach(b=>b.disabled=!!p?.running||b.dataset.paused==='true');
   $('#check').disabled=$('#checkStock').disabled=$('#retryFailures').disabled=!!p?.running;$('#scanEta').textContent=p?.running&&p.etaSeconds!=null?'About '+Math.max(1,Math.ceil(p.etaSeconds/60))+' min remaining':'';$('#stop').hidden=!p?.running;
   $('#progress').textContent=p?.label||'Ready';
-  $('#progressCount').textContent=`${done} / ${total} processed · ${percent}%`;
+  $('#progressCount').textContent=`${done} / ${total} attempts handled · ${percent}%`;
   $('#progressBar').max=total||1;$('#progressBar').value=done;
   $('#progressBar').setAttribute('aria-valuetext',`${done} of ${total} listings processed`);
-  $('#progressDetails').textContent=total?`${p.checked||0} refreshed · ${p.failed||0} unsuccessful attempts · ${p.skipped||0} skipped`:'Start a check to see its progress.';
+  const o=p?.outcomes;$('#progressDetails').textContent=total?(o?o.price+' confirmed · '+o.unavailable+' unavailable · '+o.missing+' missing · '+o.blocked+' verification · '+o.errors+' read errors · '+o.deferred+' deferred · '+o.skipped+' reused/skipped'+(o.retries?' · '+o.retries+' retry attempts':''):(p.checked||0)+' refreshed · '+(p.failed||0)+' unsuccessful attempts · '+(p.skipped||0)+' skipped'):'Start a check to see its progress.';
 }
 function manage(id){
-  manageId=id;const g=state.games.find(g=>g.id===id);if(!g)return;
+  const g=state.games.find(g=>g.id===id);if(!g)return;
+  manageId=id;
   $('#pauseProduct').textContent=g.paused?'Resume tracking':'Pause / mark as purchased';
-  $('#targetAmount').value=g.targetPrice?(g.targetPrice.cents/100).toFixed(2):'';$('#targetCurrency').value=g.targetPrice?.currency||state.baseCurrency;$('#targetMessage').textContent='';$('#editCategory').value=g.category||'Games';$('#editName').value=g.name;$('#editPlatform').value=g.platform;$('#manageMessage').textContent='';renderListingDetails(g);
-  if(!$('#manageDialog').open)$('#manageDialog').showModal();
+  $('#targetAmount').value=g.targetPrice?(g.targetPrice.cents/100).toFixed(2):'';$('#targetCurrency').value=g.targetPrice?.currency||state.baseCurrency;$('#targetDelivered').checked=g.targetPrice?.delivered===true;$('#targetMessage').textContent='';$('#editCategory').value=g.category||'Games';$('#editName').value=g.name;$('#editPlatform').value=g.platform;$('#manageMessage').textContent='';renderListingDetails(g);
+  if(!$('#manageDialog').open){
+    $('#manageDialog').append($('#listingUndo'));
+    $('#manageDialog').showModal();
+  }
 }
-function renderListingDetails(g){
-  $('#listingDetails').replaceChildren();
+const listingUndoHome=$('#listingUndo').parentElement;
+$('#manageDialog').addEventListener('close',()=>{
+  if($('#manageDialog').open)return;
+  if(watchlistMenu.parentElement===$('#manageDialog'))closeWatchlistMenu();
+  listingUndoHome.append($('#listingUndo'));
+});
+function findListingSection(id){
+  return $('#listingDetails').querySelector('[data-listing-id="'+CSS.escape(id)+'"]');
+}
+function editListing(gameId,listingId){
+  if(!$('#manageDialog').open||manageId!==gameId)manage(gameId);
+  const editor=findListingSection(listingId)?.querySelector('.listingEditor');
+  if(!editor)return;
+  editor.scrollIntoView({block:'center'});
+  editor.querySelector('input').focus({preventScroll:true});
+}
+async function deleteGame(gameId){
+  const game=state.games.find(g=>g.id===gameId);
+  if(!game||!confirm(`Delete "${game.name}", all its listings and their price history? This cannot be undone.`))return;
+  try{
+    await send({type:'removeGame',id:gameId});
+    if(manageId===gameId)$('#manageDialog').close();
+    await refresh();
+  }catch(error){showActionError(error);}
+}
+function renderListingDetails(g,{preserveEdits=false}={}){
+  if(watchlistMenu.parentElement===$('#manageDialog'))closeWatchlistMenu();
+  const root=$('#listingDetails'),sections=[];
   for(const l of g.listings){
+    const existing=preserveEdits?findListingSection(l.id):null;
+    if(existing?.querySelector('.listingEditor[data-dirty="true"]')){
+      sections.push(existing);
+      continue;
+    }
     const s=Shelf.stores.find(s=>s.id===l.store),section=el('div','listingDetail');
     section.append(el('strong','',`${s.name} · ${Shelf.money(l.cents,l.currency)}`),el('p','small',`${l.status} · ${l.source||'No reading yet'} · Last attempt: ${date(l.lastAttempt)}`));
+    section.dataset.listingId=l.id;
+    showFulfillment(section,l);
     const stock=stockNote(l);if(stock)section.append(stock);
     if(l.error&&!(l.stockState==='in'&&l.status==='unavailable'))section.append(el('p','warning',l.error));
     const index=g.listings.filter(x=>x.store===l.store).findIndex(x=>x.id===l.id);
+    section.addEventListener('contextmenu',e=>{
+      if(e.target.closest('input,textarea,select,[contenteditable]'))return;
+      showWatchlistMenu(e,g,s.name+' · '+Shelf.listingLabel(l,index),l);
+    });
     section.style.borderLeft='3px solid '+Shelf.storeColor(state,s.id);section.append(link(l.url,Shelf.listingLabel(l,index)+' ↗'));
     section.append(el('p','listingUrl',l.url),refreshListingButton(l));
     if(l.stockWatch){
@@ -178,10 +323,12 @@ function renderListingDetails(g){
     currencySelect.onchange=async()=>{if(!confirm('Change currency and clear the current price? Earlier history will retain its original currency.')){currencySelect.value=l.currency;return;}try{await send({type:'listingCurrency',id:l.id,currency:currencySelect.value});await refresh();manage(g.id);}catch(e){$('#manageMessage').textContent=e.message;}};
     currencyLabel.append(currencySelect);section.append(currencyLabel);
     section.append(listingEditor(l),priceHistoryChart(l));
+    const ident=el('details');ident.append(el('summary','','Product identity & delivered history'));const identity=Shelf.identityFields(l.identity);ident.append(el('p','small',Object.entries(identity).map(([k,v])=>k+': '+v).join(' · ')||'No exact product identifiers detected yet.'));const lock=el('button','',l.identityLocked?'Unlock exact identity':'Require matching identity');lock.type='button';lock.disabled=!l.identityLocked&&!Object.keys(identity).length;lock.onclick=async()=>{try{await send({type:'listingIdentity',id:l.id,locked:!l.identityLocked});await refresh();manage(g.id);}catch(e){$('#manageMessage').textContent=e.message;}};const forget=el('button','','Forget saved identity');forget.type='button';forget.onclick=async()=>{if(!confirm('Forget the saved variant identity? Next successful read will establish a new identity.'))return;await send({type:'listingIdentity',id:l.id,clear:true});await refresh();manage(g.id);};ident.append(lock,forget);for(const h of (l.deliveredHistory||[]).slice(-20).reverse())ident.append(el('p','small',date(h.at)+' · '+Shelf.money(h.total,h.currency)+(h.estimated?' estimated':'')+' ('+Shelf.money(h.item,h.currency)+' item + '+Shelf.money(h.shipping,h.currency)+' shipping'+(h.tax?' + '+Shelf.money(h.tax,h.currency)+' tax':'')+')'));section.append(ident);
     const details=el('details'),ul=el('ul');details.append(el('summary','','Price history'));
     for(const h of [...(l.history||[])].reverse())ul.append(el('li','',`${date(h.at)} · ${Shelf.money(h.cents,h.currency||l.currency)}`));details.append(ul);section.append(details);
-    const remove=el('button','danger','Remove listing');remove.onclick=async()=>{if(confirm(`Remove this ${s.name} listing?`)){try{await send({type:'removeListing',id:l.id});await refresh();manage(g.id);}catch(e){tell(e.message);}}};section.append(remove);$('#listingDetails').append(section);
+    const remove=el('button','danger','Remove listing');remove.type='button';remove.onclick=()=>deleteListing(l.id);section.append(remove);sections.push(section);
   }
+  root.replaceChildren(...sections);
 }
 function showAdd(){
   urlSelectionManual=false;$('#urlSuggestion').textContent='';
@@ -198,6 +345,7 @@ function renderStoreManager(){
     row.append(el('small','',[s.host+(s.pathPrefix||''),s.region,s.currency].filter(Boolean).join(' · ')));
     for(const [label,direction] of [['←',-1],['→',1]]){const move=el('button','',label);move.title='Move store '+(direction<0?'left':'right');move.onclick=async()=>{try{await send({type:'moveStore',id:s.id,direction});await refresh();renderStoreManager();}catch(e){$('#storeManagerMessage').textContent=e.message;}};row.append(move);}
     const edit=el('button','','Edit');edit.onclick=()=>{editingStore=s.id;$('#editStoreName').value=s.name;$('#editStoreRegion').value=s.region||'';$('#editStoreCurrency').value=s.currency;$('#editStoreError').textContent='';$('#editStoreDialog').showModal();};row.append(edit);
+    const tools=el('button','','Test detection / delivery');tools.type='button';tools.onclick=()=>globalThis.openStoreTools(s.id);row.append(tools);
     const grant=el('button','','Allow website');grant.onclick=async()=>{try{const ok=await browser.permissions.request({origins:Shelf.origins(s)});$('#storeManagerMessage').textContent=ok?'Website access granted.':'Website access was declined.';}catch(e){$('#storeManagerMessage').textContent=e.message;}};row.append(grant);
     if(hidden){const restore=el('button','','Restore column');restore.onclick=async()=>{try{await send({type:'restoreStore',id:s.id});await refresh();renderStoreManager();}catch(e){$('#storeManagerMessage').textContent=e.message;}};row.append(restore);}
     else {
@@ -212,11 +360,13 @@ function renderStoreManager(){
 $('#manageStores').onclick=()=>{$('#storeManagerMessage').textContent='';renderStoreManager();$('#storesDialog').showModal();};
 async function refresh(){const r=await send({type:'state'});state=r.state;removedListingTokens.splice(0,removedListingTokens.length,...(r.listingUndoTokens||[]));renderListingUndo();render();}
 $('#eventDate').value=Shelf.localDay();
-$('#eventPeriod').onchange=()=>{if($('#eventPeriod').value==='today')$('#eventDate').value=Shelf.localDay();render();};
-$('#eventDate').onchange=()=>{if(!$('#eventDate').value)$('#eventDate').value=Shelf.localDay();$('#eventPeriod').value='date';render();};
+$('#eventPeriod').onchange=()=>{if($('#eventPeriod').value==='today')$('#eventDate').value=Shelf.localDay();render('events');};
+$('#eventDate').onchange=()=>{if(!$('#eventDate').value)$('#eventDate').value=Shelf.localDay();$('#eventPeriod').value='date';render('events');};
 $('#eventSort').value=localStorage.getItem('shelfEventSort')||'newest';
-$('#eventSort').onchange=()=>{localStorage.setItem('shelfEventSort',$('#eventSort').value);render();};
-$('#search').oninput=render;$('#filter').onchange=render;
+$('#eventSort').onchange=()=>{localStorage.setItem('shelfEventSort',$('#eventSort').value);render('events');};
+const applyProductFilter=()=>{if(state)renderProducts();};
+$('#search').oninput=filterWhileTyping(applyProductFilter);
+$('#filter').onchange=applyProductFilter;
 $('#addStore').onclick=()=>{$('#storeForm').reset();$('#storeCurrency').value=state?.baseCurrency||'EUR';$('#storeError').textContent='';$('#storeDialog').showModal();};
 $('#storeForm').onsubmit=async e=>{
   e.preventDefault();try{
@@ -256,7 +406,7 @@ if(warning&&!confirm(warning+' Add anyway?'))return;
 const watch=$('#urlStockWatch').checked;
 const result=await send({type:'add',url:$('#url').value,gameId:$('#urlGame').value,name:$('#urlName').value,platform:$('#urlPlatform').value,category:$('#urlCategory').value,...(watch?{stockWatch:true}:{})});$('#addDialog').close();await refresh();tell(result.updated?(watch?'Stock watch enabled.':'Already tracked — kept the existing listing and history.'):(watch?'Listing added. Choose Check stock to confirm availability.':'Listing added. Click Check prices to collect its first price.'));}catch(e){$('#addError').textContent=e.message;}};
 $('#renameForm').onsubmit=async e=>{e.preventDefault();try{await send({type:'rename',id:manageId,name:$('#editName').value,platform:$('#editPlatform').value,category:$('#editCategory').value});await refresh();$('#manageDialog').close();}catch(e){tell(e.message);}};
-$('#delete').onclick=async()=>{if(confirm('Delete this product row and all its listings and price history?')){try{await send({type:'removeGame',id:manageId});$('#manageDialog').close();await refresh();}catch(e){tell(e.message);}}};
+$('#delete').onclick=()=>deleteGame(manageId);
 document.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>document.getElementById(b.dataset.close).close());
 // Dismiss only a click that starts and ends on the backdrop, not a drag
 // from a field or a click in the dialog padding/scrollbar.
@@ -276,7 +426,8 @@ $('#notifications').onchange=()=>send({type:'notifications',enabled:$('#notifica
 $('#export').onclick=async()=>{try{await refresh();const blob=new Blob([JSON.stringify(state,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=el('a');a.href=url;a.download=`game-shelf-backup-${new Date().toISOString().slice(0,10)}.json`;a.click();setTimeout(()=>URL.revokeObjectURL(url),10000);tell('Backup downloaded. Keep it before removing or reinstalling the temporary add-on.');}catch(e){tell(e.message);}};
 $('#import').onclick=()=>$('#file').click();
 $('#file').onchange=async()=>{try{const file=$('#file').files[0];if(!file)return;if(file.size>10000000)throw Error('Backup is too large (10 MB maximum).');const data=JSON.parse(await file.text());Shelf.validateBackup(data);if(!confirm('Replace your current watchlist with this backup? Export your current list first if needed.'))return;await send({type:'import',data});removedListingTokens.length=0;renderListingUndo();await refresh();tell('Backup restored. Prices will be refreshed on the next check.');}catch(e){tell(e.message);}finally{$('#file').value='';}};
-browser.storage.onChanged.addListener((changes,area)=>{if(area!=='local')return;if(changes.shelf){state=changes.shelf.newValue;render();if($('#manageDialog').open){const g=state.games.find(g=>g.id===manageId);if(g){if(!document.querySelector('#listingDetails .listingEditor[data-dirty="true"]'))renderListingDetails(g);}else $('#manageDialog').close();}}if(changes.progress)showProgress(changes.progress.newValue);if(changes.runError)tell(changes.runError.newValue);if(changes.notificationError)tell('Notification error: '+changes.notificationError.newValue);});
+const updates=dashboardUpdates(render,()=>false,300);
+browser.storage.onChanged.addListener((changes,area)=>{if(area!=='local')return;if(changes.shelf){state=changes.shelf.newValue;updates.queue();if($('#manageDialog').open){const g=state.games.find(g=>g.id===manageId);if(g){if(!document.querySelector('#listingDetails .listingEditor[data-dirty="true"]'))renderListingDetails(g);}else $('#manageDialog').close();}}if(changes.progress)showProgress(changes.progress.newValue);if(changes.runError)tell(changes.runError.newValue);if(changes.notificationError)tell('Notification error: '+changes.notificationError.newValue);});
 (async()=>{try{await refresh();const r=await browser.storage.local.get('progress');showProgress(r.progress);}catch(e){tell(e.message);}})();
 
 // A fixed copy avoids overflow-x containers trapping CSS sticky headers.
@@ -301,7 +452,8 @@ $('.tableWrap').addEventListener('scroll',queueHeader,{passive:true});
 new ResizeObserver(queueHeader).observe($('.tableWrap'));
 new MutationObserver(queueHeader).observe($('#storeHeaders'),{childList:true});
 // Today follows the local calendar if the dashboard stays open overnight.
-let shownDay=Shelf.localDay();setInterval(()=>{const day=Shelf.localDay();if(day!==shownDay){shownDay=day;if(state)render();}},30000);
+let shownDay=Shelf.localDay();setInterval(()=>{const day=Shelf.localDay();if(day!==shownDay){shownDay=day;if(state)updates.queue();}},30000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&state)updateStockNotes();});
 
 // A visible range control remains usable even when the OS hides native scrollbars.
 const scrollWrap=$('.tableWrap'),scrollControls=$('#storeScrollControls'),scrollRange=$('#storeScrollRange');
@@ -383,6 +535,7 @@ function applyTheme(value){
   const foreground=hex=>{const channels=rgb(hex).map(v=>{v/=255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4;});return channels[0]*.2126+channels[1]*.7152+channels[2]*.0722>.179?'#000000':'#ffffff';};
   const mix=(a,b,t)=>'#'+rgb(a).map((v,i)=>Math.round(v*(1-t)+rgb(b)[i]*t).toString(16).padStart(2,'0')).join('');
   const tileText=foreground(theme.tile);
+  root.setProperty('--tileDanger',tileText==='#000000'?'#832020':'#ffc2b8');
   root.setProperty('--tileText',tileText);root.setProperty('--tileMuted',mix(theme.tile,tileText,.78));
   root.setProperty('--tileLine',mix(theme.tile,tileText,.28));root.setProperty('--tileHeader',mix(theme.tile,tileText,.08));
   const best=mix(theme.tile,theme.accent,.14);root.setProperty('--bestBackground',best);root.setProperty('--bestText',foreground(best));
@@ -400,7 +553,7 @@ $('#backupNow').onclick=async()=>{try{if(!await browser.permissions.request({per
 browser.storage.onChanged.addListener((changes,area)=>{if(area==='local'&&changes.backupStatus&&$('#preferencesDialog').open)backupStatus().catch(()=>{});});
 
 for(const c of Shelf.currencies){const o=el('option','',Shelf.currencyLabel(c));o.value=c;$('#targetCurrency').append(o);}
-$('#targetForm').onsubmit=async e=>{e.preventDefault();try{const value=$('#targetAmount').value.trim(),cents=value===''?null:Shelf.amount(value);if(value!==''&&cents==null)throw Error('Enter a valid target amount.');await send({type:'targetPrice',id:manageId,cents,currency:$('#targetCurrency').value});await refresh();$('#targetMessage').textContent=cents==null?'Target alert disabled.':'Target saved. It will be checked on the next successful listing refresh.';}catch(e){$('#targetMessage').textContent=e.message;}};
+$('#targetForm').onsubmit=async e=>{e.preventDefault();try{const value=$('#targetAmount').value.trim(),cents=value===''?null:Shelf.amount(value);if(value!==''&&cents==null)throw Error('Enter a valid target amount.');await send({type:'targetPrice',id:manageId,cents,currency:$('#targetCurrency').value,delivered:$('#targetDelivered').checked});await refresh();$('#targetMessage').textContent=cents==null?'Target alert disabled.':'Target saved. It will be checked on the next successful listing refresh.';}catch(e){$('#targetMessage').textContent=e.message;}};
 
 
 // Tracking upgrades
@@ -472,29 +625,9 @@ function priceHistoryChart(l){
 
 $('#clearPriceRules').onclick=async()=>{if(!confirm('Forget all learned store layouts? Individual listing price selections will remain.'))return;try{await send({type:'clearPriceRules'});await refresh();}catch(e){tell(e.message);}};
 
-// Two-axis middle-click autoscroll over the horizontally scrollable price grid.
-function installGridAutoscroll(wrap){
-  let active=null,frame=null,lastTime=null,suppressAux=false;
-  const speed=d=>Math.abs(d)<12?0:Math.sign(d)*Math.min(35,(Math.abs(d)-12)*.12);
-  function stop(){if(!active)return;active.marker.remove();active=null;lastTime=null;if(frame!=null)cancelAnimationFrame(frame);frame=null;document.body.classList.remove('gridAutoscrolling');}
-  function tick(time){
-    if(!active)return;
-    const factor=lastTime==null?1:Math.min(50,time-lastTime)/16.67;lastTime=time;
-    wrap.scrollLeft+=speed(active.x-active.startX)*factor;
-    window.scrollBy(0,speed(active.y-active.startY)*factor);
-    frame=requestAnimationFrame(tick);
-  }
-  document.addEventListener('mousedown',e=>{
-    if(active){e.preventDefault();e.stopImmediatePropagation();suppressAux=e.button===1;stop();return;}
-    if(e.button!==1||!wrap.contains(e.target)||e.target.closest('a,button,input,select,textarea,[contenteditable],dialog'))return;
-    e.preventDefault();suppressAux=true;
-    const marker=el('div','gridAutoscrollAnchor','✥');marker.setAttribute('aria-hidden','true');marker.style.left=e.clientX+'px';marker.style.top=e.clientY+'px';document.body.append(marker);
-    active={startX:e.clientX,startY:e.clientY,x:e.clientX,y:e.clientY,marker};document.body.classList.add('gridAutoscrolling');frame=requestAnimationFrame(tick);
-  },true);
-  document.addEventListener('mousemove',e=>{if(active){active.x=e.clientX;active.y=e.clientY;}},{passive:true});
-  document.addEventListener('auxclick',e=>{if(e.button===1&&suppressAux){e.preventDefault();suppressAux=false;}},true);
-  document.addEventListener('keydown',e=>{if(active&&e.key==='Escape'){e.preventDefault();stop();}},true);
-  document.addEventListener('visibilitychange',()=>{if(document.hidden)stop();});
-  window.addEventListener('blur',stop);window.addEventListener('pagehide',stop);
-}
-installGridAutoscroll(scrollWrap);
+// Let Firefox select the page for autoscroll, then restore normal horizontal input.
+scrollWrap.addEventListener('mousedown',event=>{
+  if(event.button!==1||event.target.closest('a,button,input,select,textarea,[contenteditable]'))return;
+  scrollWrap.classList.add('pageAutoscrollTarget');
+  requestAnimationFrame(()=>scrollWrap.classList.remove('pageAutoscrollTarget'));
+},true);

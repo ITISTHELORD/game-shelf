@@ -1,0 +1,25 @@
+/* This Source Code Form is subject to the Mozilla Public License, v. 2.0. */
+const assert=require('node:assert/strict'),vm=require('node:vm'),fs=require('node:fs'),path=require('node:path');
+const ctx=vm.createContext({crypto:globalThis.crypto,URL,Intl,Date});vm.runInContext(fs.readFileSync(path.join(__dirname,'..','core.js'),'utf8'),ctx);
+const S=ctx.Shelf,now=Date.now(),store=S.customStore({name:'Example',host:'example.com',currency:'EUR'});S.configureStores([store],{});
+const url='https://example.com/products/a',url2='https://example.com/products/b',rule={type:'css',locator:'.exact-price',currency:'EUR',format:'exact'},data={...rule,enabled:true,evidence:[{url,cents:1500,at:now,kind:'manual'},{url:url2,cents:2500,at:now,kind:'automatic'}]};
+assert.equal(S.savedRules([data],store.id)[0].enabled,true);
+assert.equal(S.savedRules([data],store.id,false)[0].enabled,false);
+assert.equal(S.savedRules([{...data,evidence:[data.evidence[0],data.evidence[0]]}],store.id)[0].enabled,false);
+assert.throws(()=>S.ruleSpec({type:'json',locator:'__proto__.price',currency:'EUR'}),/JSON path/);
+assert.throws(()=>S.ruleSpec({...rule,attribute:'onclick'}),/Attribute/);
+assert.equal(S.searchTemplate('https://example.com/search?q={query}',store),'https://example.com/search?q={query}');
+assert.equal(S.searchTemplate('https://evil.example/search?q={query}',store),'');assert.equal(S.searchTemplate('https://example.com/search?q={query}{query}',store),'');
+assert.equal(S.safeImage('javascript:alert(1)'),'');assert.equal(S.safeImage('https://example.com/images/a.png'),'https://example.com/images/a.png');
+const st=S.fresh();st.customStores=[store];st.hiddenStores=[];st.extras={shippingCountry:'IE'};st.storeTools={[store.id]:{rules:[data],search:'https://example.com/search?q={query}',delivery:{country:'IE',currency:'EUR',flat:400,freeAbove:3000,taxBps:1000}}};st.showProductImages=true;
+const l={id:'a',url,store:store.id,status:'ok',currency:'EUR',cents:2000,history:[],checkedAt:now,shippingCents:null,identity:{sku:'A',gtin:'1234567890123'},identityLocked:true,image:'https://example.com/a.png'};
+const g={id:'g',name:'A',collection:{scanHours:24},listings:[l]};st.games=[g];
+let d=S.deliveryEstimate(l,st);assert.equal(d.total,2600);assert(d.estimated);l.cents=3000;assert.equal(S.deliveryEstimate(l,st).shipping,0);l.shippingCents=500;l.shippingCurrency='EUR';assert.equal(S.deliveryEstimate(l,st).shipping,500);l.shippingCents=null;l.cents=2000;
+assert.equal(S.targetValue(l,{currency:'EUR',cents:2500,delivered:true},st),2600);assert.equal(S.targetValue(l,{currency:'EUR',cents:2500},st),2000);
+st.extras.shippingCountry='GB';assert.equal(S.deliveryEstimate(l,st),null);st.extras.shippingCountry='IE';S.rememberDelivered(l,st,now);S.rememberDelivered(l,st,now+1);assert.equal(l.deliveredHistory.length,1);l.cents=2100;S.rememberDelivered(l,st,now+2);assert.equal(l.deliveredHistory.length,2);
+assert.equal(S.identityProblem(l.identity,{sku:'B'}).includes('differs'),true);assert(S.identityProblem(l.identity,{sku:'A'},true));assert.equal(S.identityProblem(l.identity,{sku:'A',gtin:'1234567890123'},true),'');
+S.record(l,{status:'ok',currency:'EUR',cents:999,identity:{sku:'B'}},now+3);assert.equal(l.cents,2100);assert.equal(l.status,'error');assert.equal(l.identity.sku,'A');
+l.lastAttempt=now;assert(!S.productDue(l,g,now+3600000));assert(S.productDue(l,g,now+86400000));assert(S.hasExtraSchedule(st));assert.equal(S.scanListings(st,{scheduled:true}).length,0);assert.equal(S.scanListings(st,{gameId:'g'}).length,1);
+assert.equal(S.availabilityDetail('https://schema.org/PreOrder'),'PreOrder');assert.equal(S.availabilityState('PreOrder'),'unknown');assert.equal(S.availabilityState('AvailableForOrder'),'unknown');assert.equal(S.availabilityState('LimitedAvailability'),'in');
+const backup=S.validateBackup(st);const restored=backup.games[0].listings[0];assert.equal(restored.identity.sku,'A');assert.equal(restored.identityLocked,true);assert.equal(restored.deliveredHistory.length,2);assert.equal(backup.games[0].collection.scanHours,24);assert.equal(backup.storeTools[store.id].rules[0].enabled,false);assert.equal(backup.showProductImages,false);
+console.log('PASS validated extraction rules, distinct evidence, safe rule import, search scope, identity locking, stock detail, delivered pricing/target/history, custom scheduling, backup roundtrip');

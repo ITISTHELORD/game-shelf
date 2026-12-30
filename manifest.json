@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Game Shelf – Price Watch",
-  "version": "1.0.21",
+  "version": "1.0.30",
   "description": "Track prices and stock across your favourite stores—for games, books, films and more.",
   "browser_specific_settings": {
     "gecko": {
@@ -45,7 +45,8 @@
   "content_security_policy": "script-src 'self'; object-src 'none'",
   "optional_permissions": [
     "https://*/*",
-    "downloads"
+    "downloads",
+    "webRequest"
   ],
   "incognito": "not_allowed"
 }

@@ -1,0 +1,20 @@
+/* This Source Code Form is subject to the Mozilla Public License, v. 2.0. */
+const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');require('../core.js');
+const store=Shelf.customStore({name:'Example',host:'example.com',currency:'EUR'});Shelf.configureStores([store],{});
+const url='https://example.com/products/a',other='https://example.com/products/b';
+let product={'@type':'Product',url,sku:'SKU-A',name:'Game A',gtin13:'1234567890123',image:'https://example.com/a.jpg',offers:{'@type':'Offer',priceCurrency:'EUR',availability:'https://schema.org/PreOrder',price:'12.99'}};
+let title='Game A',reads=0,ambiguous=false,hidden=false,amount='€12.99',wrong='€99.00',blocked=false;
+const node=(v)=>({nodeType:1,tagName:'SPAN',textContent:v,getAttribute:()=>null,getClientRects:()=>[{}],closest:()=>hidden?{}:null});
+const document={get title(){return title;},body:{innerText:''},querySelector:s=>blocked&&s.includes('challenge-running')?{}:null,querySelectorAll:s=>{if(s==='script[type="application/ld+json"]'){reads++;return [{textContent:JSON.stringify(product)}];}if(s==='.exact-price')return ambiguous?[node(amount),node(amount)]:[node(amount)];if(s==='.other-price')return [node(wrong)];return [];},evaluate:()=>({snapshotLength:1,snapshotItem:()=>node(amount)})};
+const ctx=vm.createContext({Shelf,URL,document,location:{href:url,origin:'https://example.com'},getComputedStyle:()=>({display:'block',visibility:'visible'})});vm.runInContext(fs.readFileSync(__dirname+'/../reader.js','utf8'),ctx);const R=ctx.GameShelfReader;
+const css={type:'css',locator:'.exact-price',currency:'EUR',format:'exact',enabled:true},xpath={type:'xpath',locator:'//span[@class="price"]',currency:'EUR',enabled:true},json={type:'json',locator:'offers.price',currency:'EUR',enabled:true};
+assert.equal(R.ruleValue(css,url).cents,1299);assert.equal(R.ruleValue(xpath,url).cents,1299);assert.equal(R.ruleValue(json,url).cents,1299);
+assert.equal(R.inspectRule(css,url).baseline.cents,1299);assert(R.suggestRules(url,'EUR').some(x=>x.rule.type==='json'));
+reads=0;let r=R.read('',url,'EUR',[],{rules:[css],combineStock:true});assert.equal(r.cents,1299);assert.equal(r.identity.sku,'SKU-A');assert.equal(r.image,'https://example.com/a.jpg');assert.equal(r.availabilityDetail,'PreOrder');assert.equal(reads,1,'one synchronous JSON-LD parse per read');
+product.offers.price=undefined;r=R.read('',url,'EUR',[],{rules:[css],heal:true});assert.equal(r.cents,1299);assert.equal(r.source,'Verified custom CSS rule');
+r=R.read('',url,'EUR',[],{rules:[css,{...css,locator:'.other-price'}]});assert.equal(r.status,'error','conflicting validated fallbacks must fail');
+ambiguous=true;assert.equal(R.ruleValue(css,url),null);ambiguous=false;hidden=true;assert.equal(R.ruleValue(css,url),null);hidden=false;
+amount='Now €12.99';assert.equal(R.ruleValue({...css,format:'labelled'},url).cents,1299);amount='Was €12.99';assert.equal(R.ruleValue({...css,format:'labelled'},url),null);amount='€12.99';
+product.url=other;assert.equal(R.ruleValue(css,url),null);product.url=url;product.offers=[{priceCurrency:'EUR',price:12.99},{priceCurrency:'EUR',price:99}];assert.equal(R.ruleValue(css,url),null);
+product.offers={priceCurrency:'EUR',price:'12.99',availability:'https://schema.org/InStock'};blocked=true;assert.equal(R.read('',url,'EUR',[],{rules:[css]}).status,'blocked');assert.equal(R.ruleValue(css,url),null);
+console.log('PASS exact Product identity, CSS/XPath/JSON extraction, explicit price labels, snapshot reuse, conflicting rules, hidden/ambiguous nodes, variant offer ambiguity and verification guard');

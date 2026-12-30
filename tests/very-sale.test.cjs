@@ -6,8 +6,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),cp=require('node:child_process');
 require('../core.js');
 const html=fs.readFileSync(__dirname+'/fixtures/very-sale-price.html','utf8');
-const python=process.env.PYTHON||(process.platform==='win32'?'python':'python3');
-const tree=JSON.parse(cp.execFileSync(python,['-X','utf8','-c',`import sys,json,xml.etree.ElementTree as E
+const tree=JSON.parse(cp.execFileSync(process.env.PYTHON3||'python3',['-X','utf8','-c',`import sys,json,xml.etree.ElementTree as E
 r=E.fromstring(sys.stdin.read())
 def node(e):return {'tag':e.tag,'attrs':e.attrib,'text':''.join(e.itertext()),'children':[node(c) for c in e]}
 print(json.dumps(node(r)))`],{input:html,encoding:'utf8'}));

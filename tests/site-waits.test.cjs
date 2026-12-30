@@ -3,7 +3,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('nod
 const source=fs.readFileSync(__dirname+'/../background.js','utf8');
 async function scenario(url,reading){
  let now=0,closed=false;const labels=[];
- const ctx=vm.createContext({URL,Date:{now:()=>now},stop:false,state:{foregroundScans:false},scanWindowId:7,Shelf:{identify:()=>({}),scanPolicy:Shelf.scanPolicy},sleep:async ms=>{now+=ms;},setTimeout:()=>1,clearTimeout(){},readTab:async()=>reading(now,ctx),progress:async p=>labels.push(p.label),browser:{storage:{local:{get:async()=>({progress:{done:1,total:5}})}},permissions:{contains:async()=>true},tabs:{create:async()=>({id:1}),remove:async()=>{closed=true;}}}});
+ const ctx=vm.createContext({scanTabs:new Map(),httpResults:new Map(),readInjected:new Map(),headersAttached:false,URL,Date:{now:()=>now},stop:false,state:{foregroundScans:false},scanWindowId:7,Shelf:{identify:()=>({}),scanPolicy:Shelf.scanPolicy},sleep:async ms=>{now+=ms;},setTimeout:()=>1,clearTimeout(){},readTab:async()=>reading(now,ctx),progress:async p=>labels.push(p.label),browser:{storage:{local:{get:async()=>({progress:{done:1,total:5}})}},permissions:{contains:async()=>true},tabs:{create:async()=>({id:1}),remove:async()=>{closed=true;}}}});
  vm.runInContext(source.slice(source.indexOf('async function visit('),source.indexOf('async function checkAll(')),ctx);
  const result=await vm.runInContext('visit('+JSON.stringify({url})+')',ctx);assert(closed);return {result,now,labels};
 }
@@ -20,6 +20,7 @@ async function scenario(url,reading){
  r=await scenario(smyths,()=>ok(smyths,1000));assert(r.now>=10000&&r.now<11000,'unchallenged Smyths pages have a grace period for delayed verification');
  r=await scenario(smyths,t=>t<7000?{status:'blocked'}:{status:'unavailable',url:smyths});assert.equal(r.result.status,'unavailable');assert(r.now>=10000,'stock results also wait for stability');
  r=await scenario(smyths,()=>({status:'error',errorReason:'not-found',terminal:true}));assert.equal(r.now,250);
+ r=await scenario(smyths,t=>t<2500?{status:'blocked'}:{status:'error',errorReason:'not-found',terminal:true});assert(r.now<4000,'confirmed missing listings leave the verification wait immediately');
  r=await scenario(smyths,()=>({status:'blocked'}));assert.equal(r.result.status,'blocked');assert(r.now>=180000&&r.now<181000);
  r=await scenario(smyths,(t,ctx)=>{if(t>2000)ctx.stop=true;return {status:'blocked'};});assert.match(r.result.error,/cancelled/);
  r=await scenario(smyths,t=>t<35000?{status:'blocked'}:{status:'error',error:'Page not ready'});assert(r.now<=181000,'verification plus price waits remain bounded');

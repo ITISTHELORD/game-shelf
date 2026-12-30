@@ -111,13 +111,17 @@ globalThis.GameShelfReader = (() => {
     return nodes.some(e=>/^see all buying options$/i.test(text(e)));
   }
   function pageFailure(){
+    const title=String(document.title||'').trim();if(/^(?:HTTP\s*)?429\b|^(?:too many requests|rate limit exceeded|request limit exceeded)\b/i.test(title))return {status:'blocked',httpStatus:429,terminal:true,error:'Rate limit reported by retailer. Deferred.'};
     const body=(document.body?.innerText||'').slice(0,12000);
     if(document.querySelector('#captchacharacters,form[action*="validateCaptcha"],#challenge-running') || /robot check|just a moment|access denied|checking your browser|security check|pardon our interruption|verify.*human/i.test(document.title) || /verify (?:that )?you(?:'re| are) (?:not a robot|human)|enter the characters you see below|checking your browser|performing security verification/i.test(body)) return {status:'blocked',error:'Store verification required. Open the listing in Firefox.'};
     const missingPage=t=>/^(?:(?:error\s*)?404(?:\s*[-:|–—]\s*|\s+))?(?:(?:page|product|item)(?: you(?:'re| are) looking for)? (?:was |is )?not found|this page (?:does not|doesn't) exist|sorry[,!]? (?:we (?:couldn['’]t|cannot) find (?:that|this|the) page|that page doesn['’]t exist))\b/i.test(t)||/^(?:error\s*)?404(?:\s*[-:|–—]\s*(?:not found|error))?$/i.test(t);
     if(missingPage(document.title||'')||Array.from(document.querySelectorAll('h1,[role="heading"][aria-level="1"]')).some(e=>visible(e)&&missingPage(text(e))))return {status:'error',error:'Page not found (404); last known price retained.',errorReason:'not-found',terminal:true};
     return null;
   }
+  let productSnapshot=null,readingDepth=0;
+  function withinRead(fn){if(readingDepth++)try{return fn();}finally{readingDepth--;}try{productSnapshot=null;return fn();}finally{productSnapshot=null;readingDepth--;}}
   function structuredProducts(){
+    if(readingDepth&&productSnapshot)return productSnapshot;
     const products=[];
     function collect(node){
       if(!node||typeof node!=='object')return;
@@ -129,16 +133,69 @@ globalThis.GameShelfReader = (() => {
     for(const script of document.querySelectorAll('script[type="application/ld+json"]')){
       try{collect(JSON.parse(script.textContent));}catch{}
     }
-    return products;
+    if(readingDepth)productSnapshot=products;return products;
   }
   const individualOffers=product=>[].concat(product.offers||[]).filter(o=>o&&! [].concat(o['@type']||[]).includes('AggregateOffer'));
-  function readStock(pageURL=location.href){
+  // Smyths' Product offer can describe home delivery only. The product panel
+  // separates this from collection. Its selected radio and Add to Basket state
+  // say nothing about the alternative method or the stock of a specific shop.
+  function smythsOptions(){
+    const values={delivery:new Set(),collection:new Set()};
+    const panels=new Set();
+    for(const input of document.querySelectorAll('input[name="shippingType"]')){
+      const method=input.value==='HOME_DELIVERY'?'delivery':input.value==='CLICK_AND_COLLECT'?'collection':null;
+      const label=input.closest('label')||input.labels?.[0];
+      if(!method||!visible(label)||label.closest('[aria-hidden="true"],.product-card,.recommendations'))continue;
+      const row=(label.innerText||label.textContent||'').replace(/\s+/g,' ').trim();
+      const prefix=method==='delivery'?/^(?:home )?delivery\s*/i:/^click\s*(?:&|and)\s*collect\s*/i;
+      if(!prefix.test(row))continue;
+      const status=row.replace(prefix,'').replace(/^[:–-]\s*/,'');
+      // Only the leading stock message counts, never "Expected in stock".
+      const answer=/^(?:out of stock|sold out|unavailable|not available)\b/i.test(status)?'out':
+        /^(?:in stock|low stock|limited stock|available now)\b/i.test(status)?'in':'unknown';
+      values[method].add(answer);
+      panels.add(label.closest('[aria-label="Delivery Options" i]')||label);
+    }
+    const state=set=>set.size===1?[...set][0]:'unknown';
+    const fulfillment={delivery:state(values.delivery),collection:state(values.collection)};
+    return {fulfillment,panels,status:Shelf.fulfillmentState(fulfillment)};
+  }
+  function smythsPrice(panels,currency){
+    // Restrict the search to the price adjacent to the shipping controls.
+    // The RRP and recommended products elsewhere can have different prices.
+    const prices=new Set();
+    for(const panel of panels){
+      let box=panel.parentElement;
+      for(let depth=0;box&&depth<5&&!box.matches('main,body,html');depth++,box=box.parentElement){
+        const nodes=[...box.querySelectorAll('.ios-price')].filter(n=>visible(n)&&
+          !n.closest('a,del,s,[aria-hidden="true"],.line-through,.product-card,.recommendations'));
+        if(!nodes.length)continue;
+        for(const node of nodes){
+          const amount=(node.innerText||text(node)).replace(/\s+([.,]\d{2})\s*$/,'$1').trim();
+          const cents=priceText(amount,currency);
+          if(cents!=null&&(currency!=='EUR'||hasEUR(amount)))prices.add(cents);
+        }
+        break;
+      }
+    }
+    return prices.size===1?[...prices][0]:null;
+  }
+  function smythsCategory(url){
+    return /^https:\/\/(?:www\.)?smythstoys\.com\/[^?#]*\/c\//i.test(url);
+  }
+  const categoryError=()=>({status:'error',terminal:true,errorReason:'not-found',error:'Smyths opened a category. Choose an individual product page.'});
+  function readStockBase(pageURL=location.href){
     const problem=pageFailure();
     if(problem)return problem;
     let url,store;
     try{url=Shelf.canonical(pageURL);store=Shelf.identify(url);}catch(e){return {status:'error',error:e.message};}
     const result=(status,error)=>({url,status,error});
     const unknown=()=>result('unknown','The store did not show a clear stock status for this listing.');
+    if(smythsCategory(url))return categoryError();
+    if(Shelf.smythsProduct(url)){
+      const {fulfillment,status}=smythsOptions();
+      return {...result(status,status==='unknown'?Shelf.fulfillmentLabel(fulfillment):''),fulfillment};
+    }
     if(store.id.startsWith('amazon')){
       const asin=document.querySelector('#ASIN')?.value;
       if(asin&&!url.includes(asin.toUpperCase()))return unknown();
@@ -176,13 +233,19 @@ globalThis.GameShelfReader = (() => {
     }
     return unknown();
   }
-  function read(selector='', pageURL=location.href, currencyOverride=null, learnedRules=[]) {
+  function readBase(selector='', pageURL=location.href, currencyOverride=null, learnedRules=[]) {
     const pageProblem=pageFailure();if(pageProblem)return pageProblem;
     let store, url;
     try {store={...Shelf.identify(pageURL)};if(Shelf.validCurrency(currencyOverride))store.currency=currencyOverride;url=Shelf.canonical(pageURL);} catch(e) {return {status:'error',error:e.message};}
     const title=text(document.querySelector('#productTitle')) || text(document.querySelector('h1')) || document.title;
     const base={url,store:store.id,currency:store.currency,title:title.slice(0,200)};
     const fail=(status,error)=>({...base,status,error});
+    if(smythsCategory(url))return categoryError();
+    const smyths=Shelf.smythsProduct(url)?smythsOptions():null;
+    if(smyths){
+      base.fulfillment=smyths.fulfillment;
+      if(smyths.status==='out')return {...fail('unavailable','Delivery and Click & Collect are both out of stock. Last known price retained.'),availability:'OutOfStock',unavailableReason:'out-of-stock'};
+    }
     const body=(document.body?.innerText || '').slice(0,12000);
     if(Shelf.shoptoProduct(pageURL)){
       const actual=Array.from(document.querySelectorAll('#currency_switch li.active a')).map(e=>(e.textContent||'').trim().match(/^(EUR|GBP|USD)\b/)?.[1]).filter(Boolean);
@@ -198,7 +261,9 @@ globalThis.GameShelfReader = (() => {
       if(selected.length!==1||(requested&&selected[0]!==requested))return fail('error','Waiting for the requested Boox bundle/edition to be selected.');
       base.variantId=selected[0];
     }
-    const make=(cents,source,availability='Unknown')=>({...base,status:'ok',cents,source,availability});
+    const make=(cents,source,availability='Unknown')=>({...base,status:'ok',cents,source,
+      availability:!smyths?availability:smyths.status==='in'?'InStock':
+        /^(?:PreOrder|PreSale|BackOrder)$/i.test(availability)?availability:'Unknown'});
     const parsePrice=raw=>{
       const currency=store.id==='amazonUK'?(hasEUR(raw)?'EUR':hasGBP(raw)?'GBP':store.currency):store.currency;
       return currency?{currency,cents:priceText(raw,currency)}:{currency:null,cents:null};
@@ -231,6 +296,10 @@ globalThis.GameShelfReader = (() => {
       const price=parsePrice(elementPrice(nodes[0]));
       return price.cents==null?fail('error','Picked element no longer contains one price.'):{...make(price.cents,'Manually picked price'),currency:price.currency,learnedSelector:learnSelector(priceElement(nodes[0]),price.currency)};
     }
+    if(smyths){
+      const price=smythsPrice(smyths.panels,store.currency);
+      if(price!=null)return make(price,'Smyths product price');
+    }
     if(store.id.startsWith('amazon')) {
       const learned=readLearned();if(learned)return learned;
       const asin=document.querySelector('#ASIN')?.value;
@@ -257,7 +326,7 @@ globalThis.GameShelfReader = (() => {
     }
     // Only Product nodes outside ItemList / recommendations. No lowPrice aggregates.
     const products=structuredProducts();
-    let selected=products.filter(p=>{try{return (p.url || p['@id']) && Shelf.canonical(new URL(p.url || p['@id'],pageURL).href)===url;}catch{return false;}});
+    let selected=products.filter(p=>{try{return (p.url || p['@id']) && Shelf.sameListingURL(Shelf.canonical(new URL(p.url || p['@id'],pageURL).href),url);}catch{return false;}});
     if(!selected.length && products.length===1 && !products[0].url && !products[0]['@id']) selected=products;
     if(base.variantId&&!selector){
       const offers=products.filter(p=>{
@@ -272,13 +341,13 @@ globalThis.GameShelfReader = (() => {
     }
     if(selected.length===1) {
       const p=selected[0], offers=individualOffers(p);
-      if(offers.length&&offers.every(o=>(!o.priceCurrency||o.priceCurrency===store.currency)&&/^(?:OutOfStock|Discontinued|SoldOut)$/i.test(String(o.availability||'').split('/').pop())))return {...fail('unavailable','Out of stock; last known price retained.'),unavailableReason:'out-of-stock',availability:'OutOfStock'};
+      if(!smyths&&offers.length&&offers.every(o=>(!o.priceCurrency||o.priceCurrency===store.currency)&&/^(?:OutOfStock|Discontinued|SoldOut)$/i.test(String(o.availability||'').split('/').pop())))return {...fail('unavailable','Out of stock; last known price retained.'),unavailableReason:'out-of-stock',availability:'OutOfStock'};
       const learned=readLearned();if(learned)return learned;
       const valid=offers.map(o=>({o,n:Shelf.amount(o.price),c:o.priceCurrency})).filter(x=>x.n!=null&&x.c===store.currency);
       const values=[...new Set(valid.map(x=>x.n))];
       if(values.length===1) {
         const v=valid[0], available=String(v.o.availability||'Unknown').split('/').pop();
-        if(/OutOfStock|Discontinued|SoldOut/i.test(available))return fail('unavailable','Out of stock; last known price retained.');
+        if(!smyths&&/OutOfStock|Discontinued|SoldOut/i.test(available))return fail('unavailable','Out of stock; last known price retained.');
         return {...make(v.n,'Product structured data',available),title:String(p.name||title).slice(0,200)};
       }
       if(values.length>1) return fail('error','Several variants or offers have different prices. Pick the exact price.');
@@ -356,5 +425,120 @@ globalThis.GameShelfReader = (() => {
       const timer=setTimeout(()=>{clean();resolve(null);},60000);
     });
   }
-  return {read,readStock,pick,priceText,priceElement,elementPrice,pickTarget,learnSelector};
+  function productExtras(pageURL=location.href,country="",currencyOverride=null){
+    let url;try{url=Shelf.canonical(pageURL);}catch{return {};}
+    const match=value=>{try{return !!value&&Shelf.sameListingURL(Shelf.canonical(new URL(value,pageURL).href),url);}catch{return false;}};
+    const products=structuredProducts(),exact=products.filter(p=>match(p.url||p['@id']));
+    if(exact.length!==1)return {};
+    const p=exact[0],offers=individualOffers(p).filter(o=>!o.url||match(o.url));
+    const currency=Shelf.validCurrency(currencyOverride)?currencyOverride:Shelf.identify(url).currency;
+    const rates=offers.flatMap(o=>[].concat(o.shippingDetails||[])).filter(d=>country&&[].concat(d.shippingDestination?.addressCountry||[]).some(c=>String(c).toUpperCase()===country)).map(d=>({cents:Shelf.amount(d.shippingRate?.value,currency),currency:d.shippingRate?.currency})).filter(d=>d.currency===currency&&Shelf.validCost(d.cents));
+    const result={};if(rates.length&&new Set(rates.map(r=>r.cents)).size===1){result.shippingCents=rates[0].cents;result.shippingCurrency=currency;result.shippingCountry=country;}
+    const barcode=String(p.gtin13||p.gtin14||p.gtin12||p.gtin8||p.gtin||'');if(/^\d{8,14}$/.test(barcode))result.barcode=barcode;
+    if(typeof p.name==='string')result.productTitle=p.name.slice(0,200);
+    const availability=[...new Set(offers.map(o=>String(o.availability||'').split('/').pop()).filter(Boolean))];if(availability.length===1)result.availabilityDetail=availability[0];
+    const image=Array.isArray(p.image)?p.image[0]:p.image;try{const u=new URL(typeof image==='string'?image:image?.url,pageURL);if(u.protocol==='https:'&&!u.username&&!u.password)result.image=u.href;}catch{}
+    return result;
+  }
+  function discoveryCandidates(){
+    if(pageFailure())return [];
+    const output=[],seen=new Set();
+    function add(title,href,barcode){try{const u=new URL(href,location.href);if(u.origin!==location.origin||!title||String(title).length<3)return;const url=Shelf.canonical(u.href);if(seen.has(url))return;seen.add(url);output.push({title:String(title).trim().slice(0,200),url,barcode:String(barcode||'')});}catch{}}
+    function walk(n){if(!n||typeof n!=='object')return;if(Array.isArray(n)){n.forEach(walk);return;}if([].concat(n['@type']||[]).includes('Product'))add(n.name,n.url||n['@id'],n.gtin13||n.gtin);for(const k of ['@graph','mainEntity','itemListElement','item'])walk(n[k]);}
+    for(const n of document.querySelectorAll('script[type="application/ld+json"]'))try{walk(JSON.parse(n.textContent))}catch{}
+    for(const a of document.querySelectorAll('a[href*="/dp/"],a[href*="/gp/product/"],a[href*="/p/"],a[href*="/product-detail"],a[href*="product?id="],a[href*="/products/"],a[href*="/product/"]')){
+      const title=a.querySelector?.('h2,h3,img')?.textContent?.trim()||a.getAttribute('aria-label')||a.querySelector?.('img')?.getAttribute('alt')||a.textContent?.trim();add(title,a.href);
+    }
+    return output.slice(0,80);
+  }
+  function exactProduct(pageURL){
+    let url;try{url=Shelf.canonical(pageURL);}catch{return null;}
+    const match=value=>{try{return !!value&&Shelf.sameListingURL(Shelf.canonical(new URL(value,pageURL).href),url);}catch{return false;}};
+    const products=structuredProducts(),exact=products.filter(p=>match(p.url||p['@id']));
+    if(exact.length!==1)return null;
+    const product=exact[0],offers=individualOffers(product).filter(o=>!o.url||match(o.url));
+    return {product,offers,url};
+  }
+  function pageIdentity(pageURL,base={}){
+    const data=exactProduct(pageURL),out={};
+    if(base.variantId)out.variant=String(base.variantId);
+    if(data){
+      const p=data.product,offer=data.offers.length===1?data.offers[0]:null;
+      out.sku=String(offer?.sku||p.sku||'');out.gtin=String(offer?.gtin13||offer?.gtin||p.gtin13||p.gtin14||p.gtin12||p.gtin8||p.gtin||'');
+      if(!out.variant&&offer?.url){try{const u=new URL(offer.url,pageURL);out.variant=u.searchParams.get('variant')||'';}catch{}}
+    }
+    return Shelf.identityFields(out);
+  }
+  function ruleValue(rule,pageURL){
+    if(pageFailure())return null;
+    const r=Shelf.ruleSpec(rule),data=exactProduct(pageURL);
+    // All rules require an exact structured product identity. No generic page-wide numeric scraping.
+    if(!data||data.offers.length>1)return null;
+    let raw,currencyProven=false;
+    if(r.type==='json'){
+      // Read only a path inside the exact Product (not arbitrary page scripts).
+      let node=data.product;for(const k of r.locator.split('.')){if(!node||typeof node!=='object'||!Object.hasOwn(node,k))return null;node=node[k];}
+      if(!['number','string'].includes(typeof node))return null;
+      raw=String(node);currencyProven=data.offers.length===1&&data.offers[0].priceCurrency===r.currency;
+    }else{
+      let nodes=[];
+      try{
+        if(r.type==='css')nodes=Array.from(document.querySelectorAll(r.locator));
+        else{const x=document.evaluate(r.locator,document,null,7,null);if(x.snapshotLength>20)return null;for(let i=0;i<x.snapshotLength;i++)nodes.push(x.snapshotItem(i));}
+      }catch{return null;}
+      nodes=nodes.filter(e=>e?.nodeType===1&&visible(e)&&!e.closest('del,s,.a-text-price,compare-at-price,.product-card,.recommendations,[class*="installment"],[class*="old-price"]'));
+      if(nodes.length!==1)return null;
+      const e=nodes[0];raw=r.attribute?e.getAttribute(r.attribute):elementPrice(e);
+      currencyProven=e.getAttribute('data-currency')===r.currency||e.getAttribute('currency')===r.currency||data.offers.length===1&&data.offers[0].priceCurrency===r.currency;
+    }
+    if(typeof raw!=='string'||raw.length>240)return null;
+    const token=[r.currency,...(symbols[r.currency]||[])].some(x=>raw.includes(x));
+    if(!token&&!currencyProven)return null;
+    if(r.format==='labelled'){
+      // A deliberately scoped single node may contain a short selling-price label, never arbitrary regex.
+      raw=raw.replace(/^\s*(?:our price|sale price|current price|now|price|buy for)\s*:?\s*/i,'');
+      if(/save|was|shipping|delivery|\/month|per month|installment|from\b/i.test(raw))return null;
+    }
+    const cents=priceText(raw,r.currency);
+    if(!Shelf.validCost(cents))return null;
+    const availability=[...new Set(data.offers.map(o=>Shelf.availabilityDetail(o.availability)).filter(Boolean))];
+    if(availability.length>1)return null;
+    const a=availability[0]||'Unknown';
+    if(['OutOfStock','SoldOut','Discontinued'].includes(a))return null;
+    return {status:'ok',url:data.url,currency:r.currency,cents,availability:a,source:'Verified custom '+r.type.toUpperCase()+' rule',identity:pageIdentity(pageURL),ruleKey:Shelf.ruleKey(r),confidence:'verified'};
+  }
+  function inspectRule(rule,pageURL=location.href){return withinRead(()=>inspectRuleBase(rule,pageURL));}
+  function inspectRuleBase(rule,pageURL){
+    let baseline=readBase('',pageURL,rule.currency,[]),candidate=null;
+    try{candidate=ruleValue(rule,pageURL);}catch{}
+    const trusted=baseline?.status==='ok'&&/structured data|Buy New purchase box|main offer|Product price element|CeX retail price|Selected Boox bundle product data/i.test(baseline.source||'')?baseline:null;
+    return {candidate,baseline:trusted,problem:pageFailure(),metadata:productExtras(pageURL,'',rule.currency),identity:pageIdentity(pageURL,baseline)};
+  }
+  function readStock(pageURL=location.href,metadata=false){const r=readStockBase(pageURL);if(!metadata||(!r.fulfillment&&!['in','out'].includes(r.status)))return r;let variantId;try{if(/(^|\.)boox\.com$/.test(new URL(pageURL).hostname))variantId=new URL(pageURL).searchParams.get('variant');}catch{}return {...r,identity:pageIdentity(pageURL,{variantId})};}
+  function read(selector='',pageURL=location.href,currencyOverride=null,learnedRules=[],settings=null){return withinRead(()=>readEnhanced(selector,pageURL,currencyOverride,learnedRules,settings));}
+  function readEnhanced(selector,pageURL,currencyOverride,learnedRules,settings){
+    let result=readBase(selector,pageURL,currencyOverride,learnedRules);
+    if(!settings)return result;
+    const blocked=result.status==='blocked'||result.terminal,store=(()=>{try{return Shelf.identify(pageURL);}catch{return null;}})();
+    if(blocked||!store)return result;
+    const allowed=(store.custom||store.id==='very')&&!/amazon|smythstoys|backmarket|shopto|boox/i.test(store.host);
+    if(allowed&&result.status==='error'&&(!selector||settings.heal)&&settings.rules?.length){
+      // Agreement is required when more than one validated rule yields a candidate.
+      const candidates=settings.rules.filter(r=>r.enabled&&r.currency===(currencyOverride||store.currency)).map(r=>{try{return ruleValue(r,pageURL);}catch{return null;}}).filter(Boolean);
+      const amounts=new Set(candidates.map(r=>r.currency+':'+r.cents));
+      if(amounts.size===1&&candidates.length)result={...result,...candidates[0],error:''};
+    }
+    if(!['ok','unavailable'].includes(result.status))return result;
+    const metadata=productExtras(pageURL,settings.country||'',result.currency),identity=pageIdentity(pageURL,result);
+    const explicit=Shelf.availabilityDetail(result.availability),detail=explicit||(result.fulfillment?'':Shelf.availabilityDetail(metadata.availabilityDetail));
+    let enriched={...result,...metadata,identity,availabilityDetail:detail||'',...(result.status==='ok'&&!explicit&&detail&&!store.id.startsWith('amazon')&&!result.variantId?{availability:detail}:{}),autoShipping:!!settings.autoShipping};
+    if(result.fulfillment){
+      enriched.stockObserved=true;
+      enriched.stockObservation={status:Shelf.fulfillmentState(result.fulfillment),fulfillment:result.fulfillment};
+    }else if(settings.combineStock&&result.status==='ok'&&Shelf.availabilityState(enriched.availability)==='unknown'){const observation=readStock(pageURL,true);enriched.stockObserved=true;if(['in','out'].includes(observation.status))enriched={...enriched,stockObservation:observation,availability:observation.status==='in'?'InStock':'OutOfStock'};}
+    return enriched;
+  }
+
+  function suggestRules(pageURL=location.href,currency){return withinRead(()=>{const data=exactProduct(pageURL);if(!data||pageFailure())return [];const candidates=[{type:'json',locator:'offers.price'},{type:'json',locator:'offers.0.price'},...['[itemtype*="schema.org/Product"] [itemprop="price"]','[itemprop="price"]','meta[property="og:price:amount"]','.product-info__price sale-price','.product-price .price-now','.product__price','.product-price [data-price]'].map(locator=>({type:'css',locator}))];const out=[];for(const c of candidates){const rule={...c,currency,attribute:c.locator.startsWith('meta[')?'content':'',format:'exact'};try{const reading=ruleValue(rule,pageURL);if(reading)out.push({rule,reading});}catch{}}return out.slice(0,8);});}
+  return {suggestRules,inspectRule,ruleValue,pageIdentity,discoveryFailure:pageFailure,productExtras,discoveryCandidates,read,readStock,pick,priceText,priceElement,elementPrice,pickTarget,learnSelector};
 })();

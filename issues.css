@@ -1,0 +1,8 @@
+#check-report { box-sizing:border-box; width:min(600px,94vw); max-height:80vh; overflow:auto; padding:20px; border:1px solid var(--line,#536460); border-radius:14px; background:var(--panel,#182423); color:var(--text,#edf5f1); text-align:left; }
+#check-report::backdrop { background:#080d158c; }
+#check-report > div { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+#check-report h2 { font-size:1.26rem; margin:0; color:inherit; }
+#check-report p, #check-report small { color:var(--muted,inherit); }
+#check-report ul { padding:0; margin:0; list-style:none; }
+#check-report li { padding:12px 0; border-top:1px solid var(--line,#536460); overflow-wrap:anywhere; }
+#check-report li div { margin:4px 0; }

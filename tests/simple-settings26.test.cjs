@@ -1,0 +1,20 @@
+/* This Source Code Form is subject to the Mozilla Public License, v. 2.0. */
+const assert=require('node:assert/strict'),vm=require('node:vm'),fs=require('node:fs'),path=require('node:path');
+const ctx=vm.createContext({crypto:globalThis.crypto,URL,Intl,Date});vm.runInContext(fs.readFileSync(path.join(__dirname,'..','core.js'),'utf8'),ctx);
+const S=ctx.Shelf,now=Date.now(),day=86400000;
+const old=S.fresh();old.performance={profile:'legacy',rememberWindow:false,lightweight:['example']};old.advanced={workers:1,adaptiveTimeouts:false,resume:false,priorityHours:4};old.retryFailed=true;const scanPlan=JSON.stringify(old.scanPlan);
+S.upgradeScanPreferences(old);
+assert.equal(old.performance.profile,'adaptive');assert.equal(old.performance.rememberWindow,false);assert.equal(old.performance.lightweight[0],'example');assert.equal(old.advanced.adaptiveTimeouts,true);assert.equal(old.advanced.resume,true);assert.equal(old.advanced.priorityHours,4);assert.equal(old.retryFailed,true);assert.equal(JSON.stringify(old.scanPlan),scanPlan);
+S.scanProfileSettings(old,'legacy',{advanced:{workers:2,adaptiveTimeouts:false}});S.upgradeScanPreferences(old);assert.equal(old.performance.profile,'legacy');assert.equal(old.advanced.workers,2);
+const custom=S.fresh();custom.performance={profile:'conservative',dynamic:true};custom.advanced={workers:1,adaptiveTimeouts:false};S.upgradeScanPreferences(custom);assert.equal(custom.performance.profile,'conservative');assert.equal(custom.performance.dynamic,true);assert.equal(custom.advanced.adaptiveTimeouts,false);
+const fresh=S.fresh();S.upgradeScanPreferences(fresh,true);assert.equal(fresh.performance.profile,'adaptive');assert.equal(fresh.retryFailed,true);assert.equal(fresh.performance.missingDays,3);
+const restored=S.validateBackup(old);assert.equal(restored.scanSettingsVersion,1);S.upgradeScanPreferences(restored);assert.equal(restored.performance.profile,'legacy');
+const l={currency:'EUR',store:'amazonIE',cents:1000,history:[]};const missing={status:'error',errorReason:'not-found',error:'404'};
+S.record(l,missing,now);assert.equal(l.missingStreak,1);assert(!S.deferMissing(l,3,now));
+S.record(l,missing,now+day);assert.equal(l.missingStreak,2);assert(S.deferMissing(l,3,now+2*day));assert(!S.deferMissing(l,3,now+4*day));assert(!S.deferMissing(l,0,now+2*day));assert.equal(l.cents,1000);
+S.record(l,{status:'ok',currency:'EUR',cents:999},now+4*day);assert.equal(l.missingStreak,0);assert(!S.deferMissing(l,3,now+4*day));
+assert.equal(S.scanOutcome(l,{},false),'price');assert.equal(S.scanOutcome({status:'unavailable'},{}),'unavailable');assert.equal(S.scanOutcome({status:'error',errorReason:'not-found'},{}),'missing');assert.equal(S.scanOutcome({status:'blocked'},{}),'blocked');assert.equal(S.scanOutcome({status:'error'},{}),'errors');
+const m=new Map([['a','errors'],['b','missing'],['c','deferred'],['d','unavailable']]);m.set('a','price');
+const o=S.scanBreakdown(m,4,1);assert.equal(o.price,1);assert.equal(o.errors,0);assert.equal(o.missing,1);assert.equal(o.unavailable,1);assert.equal(o.deferred,1);assert.equal(o.retries,1);assert.equal(o.listings,4);
+const html=fs.readFileSync(path.join(__dirname,'..','dashboard.html'),'utf8'),ui=fs.readFileSync(path.join(__dirname,'..','advanced.js'),'utf8');assert(html.includes('id="openScanSettings"'));assert(html.includes('More alert options'));assert(ui.includes('Use recommended settings'));assert(ui.includes("type:'simpleScanSettings'"));assert(ui.includes("Advanced options"));assert(!ui.includes("Save performance profile"));assert(!ui.includes("Save scanner settings"));
+console.log('PASS one-time legacy-to-balanced migration, deliberate custom choice retention, backup migration marker, repeated missing-page interval, no price loss, final outcome deduplication and consolidated settings');

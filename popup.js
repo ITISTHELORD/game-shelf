@@ -57,7 +57,7 @@ function showReading(){
   $('#priceStatus').textContent=reading.status==='ok'?'✓ Price found':soldOut?'Out of stock':'Price not found';
   $('#priceAmount').textContent=reading.status==='ok'?Shelf.money(reading.cents,reading.currency)+' '+reading.currency:'';
   $('#priceTitle').textContent=reading.title;
-  $('#priceDetail').textContent=reading.status==='ok'?reading.source:(reading.error||'Choose the selling price on this page.');
+  $('#priceDetail').textContent=reading.status==='ok'?[reading.source,Shelf.fulfillmentLabel(reading.fulfillment)].filter(Boolean).join(' · '):(reading.error||'Choose the selling price on this page.');
   $('#deliveryCurrency').textContent=reading.currency||'store currency';
 }
 async function load(){
@@ -67,6 +67,7 @@ async function load(){
     ({state}=await send({type:'state'}));if(state.storeAddStatus&&Date.now()-state.storeAddStatus.at<60000)message(state.storeAddStatus.message);Shelf.configureStores(state.customStores,state.storeOverrides);renderRows();
     [tab]=await browser.tabs.query({active:true,currentWindow:true});
     let store;try{store=Shelf.identify(tab.url);}catch{}
+    if(store?.id==='smyths'&&!Shelf.smythsProduct(tab.url))throw Error('Open an individual Smyths product to track its price and stock.');
     if(!store||state.hiddenStores?.includes(store.id)){
       $('#reading').classList.add('attention');$('#priceStatus').textContent='Add a store to begin';$('#priceAmount').textContent='';$('#addStoreHere').hidden=false;$('#priceTitle').textContent='Save this website to start tracking its products.';$('#priceDetail').textContent='Track games, books, clothes, movies, toys and more.';return;
     }
@@ -75,8 +76,9 @@ async function load(){
     const result=await send({type:'read',tabId:tab.id});reading=result.reading;selector=result.selector;
     if(!reading.url)throw Error(reading.error||'Open a product listing.');
     $('#name').value=reading.title||'';
-    const existing=state.games.find(g=>g.listings.some(l=>l.url===reading.url));
-    const saved=existing?.listings.find(l=>l.url===reading.url);
+    const matches=l=>l.url===reading.url||(Shelf.smythsProduct(reading.url)&&Shelf.sameListingURL(l.url,reading.url));
+    const existing=state.games.find(g=>g.listings.some(matches));
+    const saved=existing?.listings.find(matches);
     $('#stockWatch').checked=!!saved?.stockWatch;
     if(saved?.shippingCents!=null&&saved.shippingCurrency===reading.currency)$('#deliveryCost').value=(saved.shippingCents/100).toFixed(2);
     $('#deliveryCurrency').textContent=reading.currency||store.currency;

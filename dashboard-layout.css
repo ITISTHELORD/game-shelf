@@ -10,6 +10,7 @@ body.shelfPage>main.dashboard{display:block;width:100%;max-width:none;min-width:
 .dashboard>.collection,.dashboard>.summary,.dashboard>.runProgress,.dashboard>.history{width:100%;max-width:none;min-width:0}
 .dashboard>.top{flex-wrap:wrap;gap:16px}.dashboard .sectionHead{flex-wrap:wrap;padding:18px 14px}
 .dashboard .tableWrap{display:block;width:100%;max-width:100%;min-width:0;overflow-x:auto}
+.dashboard .tableWrap.pageAutoscrollTarget{overflow-x:hidden}
 .layoutVersion{display:inline-block;font-size:11px;color:var(--muted);font-weight:400;letter-spacing:0;margin-left:10px;white-space:nowrap}
 .dashboard .summary{grid-template-columns:repeat(2,minmax(0,1fr)) minmax(0,1.5fr) minmax(0,1.4fr)}
 .stockSettings{margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}
@@ -23,3 +24,34 @@ body.shelfPage>main.dashboard{display:block;width:100%;max-width:none;min-width:
 
 .history .eventDateLabel{display:flex;align-items:center;gap:8px;white-space:nowrap}
 .history .eventDateLabel input{width:auto;margin:0}
+
+.watchlistMenu{
+  position:fixed;inset:auto;margin:0;width:240px;max-width:calc(100vw - 16px);
+  max-height:calc(100vh - 16px);overflow:auto;padding:5px;
+  color:var(--tileText,var(--text));background:var(--panel);
+  border:1px solid var(--tileLine,var(--line));border-radius:10px;box-shadow:0 8px 24px #0005;
+}
+.watchlistMenuTitle{
+  padding:5px 8px;font-size:12px;font-weight:600;
+  color:var(--tileMuted,var(--muted));overflow-wrap:anywhere;
+}
+.watchlistMenu button{
+  display:block;width:100%;padding:7px 8px;text-align:left;
+  color:inherit;background:transparent;border:0;border-radius:5px;
+}
+.watchlistMenu button:hover,.watchlistMenu button:focus-visible{
+  background:color-mix(in srgb,currentColor 10%,transparent);outline-offset:-2px;
+}
+.watchlistMenu .watchlistMenuDelete{color:var(--tileDanger,#ffc2b8)}
+.watchlistMenu .watchlistMenuProduct{
+  margin-top:4px;border-top:1px solid var(--tileLine,var(--line));
+  border-top-left-radius:0;border-top-right-radius:0;
+}
+
+.viewControls{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin:12px 0}.viewControls label{display:flex;align-items:center;gap:8px}.tableWrap th:not(:first-child):not(:last-child),.tableWrap td:not(:first-child):not(:last-child){min-width:var(--store-width,150px)}.tableWrap[data-density=compact] .priceBox{padding:5px;margin:2px}.tableWrap[data-density=compact] .priceBox .caption{font-size:10px}.tableWrap[data-density=compact] td{padding:4px}.categoryRow td{background:var(--panel,#23332b);font-weight:bold}.tableWrap[data-density=cards] table{display:block;min-width:0!important}.tableWrap[data-density=cards] thead{display:none}.tableWrap[data-density=cards] tbody{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px}.tableWrap[data-density=cards] tr{display:block;border:1px solid #8885;border-radius:8px;padding:8px}.tableWrap[data-density=cards] td{display:block;position:static!important;min-width:0!important;width:auto!important}.tableWrap[data-density=cards] td[data-store-name]:before{content:attr(data-store-name);font-size:12px;font-weight:bold}.tableWrap[data-density=cards] td:has(.missing):not(:has(.priceBox)){display:none}.tableWrap[data-density=cards] .categoryRow{grid-column:1/-1}
+
+#scanSettingsDialog label{display:block;margin:10px 0}#scanSettingsDialog label:has(input[type=checkbox]){display:flex;align-items:center;gap:8px}#scanSettingsDialog details,.moreAlerts{margin:8px 0;padding:6px;border:1px solid #8884;border-radius:6px}#scanSettingsDialog .actions{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}
+
+.shelfPage .summary [hidden]{display:none!important}
+
+#storeToolsDialog label{display:block;margin:10px 0}#storeToolsDialog details{margin:8px 0;padding:8px;border:1px solid #8884;border-radius:6px}#storeToolsDialog input[type=text],#storeToolsDialog textarea{width:100%;box-sizing:border-box}#storeToolsDialog button{margin:4px}#storeToolsDialog .ruleRow{border-bottom:1px solid #8884;padding:6px 0}.gameCover{width:42px;height:56px;object-fit:contain;float:left;margin-right:8px;border-radius:4px}

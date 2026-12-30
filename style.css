@@ -69,12 +69,17 @@ body.shelfPage .priceBox.verificationNeeded .warning{display:inline-block;backgr
 .summaryEntry{padding:12px 14px;margin:10px 0;border-radius:9px}.summaryEntry p{margin:5px 0}.event.lowestSummary,.summaryEntry.lowestSummary{background:#183d28;color:#edfff2;box-shadow:inset 0 0 0 1px #69bc85}.lowestSummary :is(p,small){color:#d2f1dc}.summaryLowestPrice{display:inline-block;background:#a9efb9;color:#142c1b;border-radius:5px;padding:3px 6px;font-weight:750}.lowestBadge{display:block;font-size:11px;font-weight:650;margin-top:5px}.event .lowestBadge{color:#d2f1dc}
 
 .stockDuration{display:block;font-size:.85rem;font-weight:600;margin:5px 0;line-height:1.4;color:inherit}
+.fulfillment{display:grid;gap:4px;margin:6px 0;max-width:23rem;line-height:1.35;font-size:12px}
+.fulfillmentRow{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:1px 6px}
+.fulfillmentRow .methodState{white-space:nowrap;font-weight:650}
+.fulfillmentRow .methodState::before{display:inline-block;margin-right:4px;content:"?";font-weight:800}
+.fulfillmentRow[data-stock="in"] .methodState::before{content:"✓"}
+.fulfillmentRow[data-stock="out"] .methodState::before{content:"×"}
+.fulfillmentRow[data-stock="out"] .method{opacity:.85}
 
 body.shelfPage .priceBox.refreshFailed.outOfStock,body.shelfPage.lightTheme .priceBox.refreshFailed.outOfStock{background:var(--outOfStockBackground,#55353d);color:var(--outOfStockText,#fff);box-shadow:inset 0 0 0 2px var(--outOfStockText,#fff)}
 body.shelfPage .priceBox.refreshFailed.outOfStock :is(.caption,.listingLabel,.change,.warning,.failureReason){color:var(--outOfStockText,#fff)}
 
-.gridAutoscrollAnchor{position:fixed;transform:translate(-50%,-50%);z-index:9999;pointer-events:none;width:28px;height:28px;display:grid;place-items:center;border:1px solid #888;border-radius:50%;background:#fff;color:#222;box-shadow:0 2px 8px #0006;font:22px system-ui}
-body.gridAutoscrolling,body.gridAutoscrolling *{cursor:all-scroll!important}
 
 .priceBox{position:relative}.priceBox .listingLabel{padding-right:28px}
 .priceBox .listingRemove{position:absolute;top:5px;right:5px;width:26px;height:26px;min-width:26px;padding:0;border:1px solid currentColor;border-radius:6px;background:transparent;color:inherit;font-size:21px;font-weight:600;line-height:1;opacity:.85;cursor:pointer}

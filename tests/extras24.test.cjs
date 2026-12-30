@@ -1,0 +1,24 @@
+/* This Source Code Form is subject to the Mozilla Public License, v. 2.0. */
+const assert=require('node:assert/strict'),vm=require('node:vm'),fs=require('node:fs'),path=require('node:path');
+const ctx=vm.createContext({crypto:globalThis.crypto,URL,Intl,Date});
+vm.runInContext(fs.readFileSync(path.join(__dirname,'..','core.js'),'utf8'),ctx);
+const S=ctx.Shelf,now=Date.now(),day=86400000;
+const l={url:'https://www.amazon.ie/dp/B0TEST1234',currency:'EUR',store:'amazonIE',cents:5000,history:Array.from({length:6},(_,i)=>({currency:'EUR',cents:10000-i*1000,at:now-(5-i)*7*day}))};
+const d=S.dealInsight(l,{currency:'EUR',cents:4000},now);assert.equal(d.label,'Recorded low');assert.equal(d.forecast,7);assert.equal(S.dealInsight(l,{currency:'GBP',cents:4000},now).forecast,null);
+assert.equal(S.dealInsight({...l,history:l.history.slice(-2)},{currency:'EUR',cents:4000},now).forecast,null);
+const events=[1,4,8].flatMap((t,i)=>[{url:l.url,at:now-t*day-2*day,type:'out-of-stock'},{url:l.url,at:now-t*day,type:'back-in-stock'}]);assert.equal(S.restockInsight(events,l.url).median,2);
+assert.equal(S.restockInsight(events.slice(0,2),l.url).median,null);
+const game={name:'Example Game 2',platform:'Xbox Series X',collection:{}};
+assert(S.discoveryMatch(game,{title:'Example Game 2 Xbox Series X'}));assert(!S.discoveryMatch(game,{title:'Example Game 3 Xbox Series X'}));assert(!S.discoveryMatch(game,{title:'Example Game 2 PS5'}));assert(!S.discoveryMatch(game,{title:'Example Game 2 Deluxe Xbox Series X'}));
+assert.equal(S.extrasSettings({shippingCountry:'IE',autoShipping:true,backupKeep:7,externalAlerts:true}).shippingCountry,'IE');
+assert.equal(S.extrasSettings({backupKeep:1,shippingCountry:'invalid'}).backupKeep,0);
+const state=S.fresh();state.hiddenStores=[];state.extras={autoShipping:true,shippingCountry:'IE',backupKeep:7,externalAlerts:true};state.games=[{...game,id:'g',listings:[{...l,id:'l',shippingCents:499,shippingCurrency:'EUR',shippingAuto:true,shippingCountry:'IE'}]}];
+const restored=S.validateBackup(state);assert.equal(restored.extras.externalAlerts,false);assert.equal(restored.extras.backupKeep,0);assert.equal(restored.games[0].listings[0].shippingCountry,'IE');
+const r={status:'ok',currency:'EUR',cents:4500,autoShipping:true,shippingCents:0,shippingCurrency:'EUR',shippingCountry:'IE',productTitle:'Example Game',barcode:'1234567890123'};
+S.record(state.games[0].listings[0],r,now);assert.equal(state.games[0].listings[0].shippingCents,0);assert.equal(state.games[0].listings[0].barcode,'1234567890123');const manual={...l,shippingCents:399,shippingCurrency:'EUR'};S.record(manual,r,now);assert.equal(manual.shippingCents,399);
+const p={ '@type':'Product',url:l.url,name:'Example Game 2 Xbox Series X',gtin13:'1234567890123',offers:{'@type':'Offer',priceCurrency:'EUR',availability:'https://schema.org/InStock',shippingDetails:[{shippingDestination:{addressCountry:'IE'},shippingRate:{value:'4.99',currency:'EUR'}},{shippingDestination:{addressCountry:'GB'},shippingRate:{value:'1.00',currency:'EUR'}}]}};
+ctx.location={href:l.url,origin:new URL(l.url).origin};ctx.document={querySelectorAll:s=>s==='script[type="application/ld+json"]'?[{textContent:JSON.stringify(p)}]:[],querySelector:()=>null,title:'Example Game',body:{innerText:''}};
+vm.runInContext(fs.readFileSync(path.join(__dirname,'..','reader.js'),'utf8'),ctx);
+assert.equal(ctx.GameShelfReader.productExtras(l.url,'IE').shippingCents,499);assert.equal(ctx.GameShelfReader.productExtras(l.url,'GB').shippingCents,100);assert.equal(ctx.GameShelfReader.productExtras(l.url,'DE').shippingCents,undefined);
+assert.equal(ctx.GameShelfReader.discoveryCandidates()[0].url,l.url);
+console.log('PASS deal rating, guarded price projection, restock duration, platform/edition matching, opt-in backup settings, manual shipping preservation, exact destination rates, and product metadata');

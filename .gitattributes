@@ -1,0 +1,6 @@
+*.png binary
+*.js -text
+*.css -text
+*.html -text
+manifest.json -text
+*.md text eol=lf

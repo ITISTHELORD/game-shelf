@@ -7,8 +7,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('nod
 require('../core.js');
 const html='<span class="a-price aok-align-center reinventPricePriceToPayMargin priceToPay apex-pricetopay-value" data-a-size="xl" data-a-color="base"><span class="a-offscreen"> </span><span aria-hidden="true"><span class="a-price-symbol">EUR</span><span class="a-price-whole">42<span class="a-price-decimal">.</span></span><span class="a-price-fraction">91</span></span></span>';
 // Parse the exact supplied HTML, then expose only the DOM operations used by this fixture.
-const python=process.env.PYTHON||(process.platform==='win32'?'python':'python3');
-const tree=JSON.parse(cp.execFileSync(python,['-X','utf8','-c',`import sys,json,xml.etree.ElementTree as E
+const tree=JSON.parse(cp.execFileSync(process.env.PYTHON3||'python3',['-X','utf8','-c',`import sys,json,xml.etree.ElementTree as E
 r=E.fromstring(sys.stdin.read())
 def node(e):return {'tag':e.tag,'attrs':e.attrib,'text':''.join(e.itertext()),'children':[node(c) for c in e]}
 print(json.dumps(node(r)))`],{input:html,encoding:'utf8'}));
